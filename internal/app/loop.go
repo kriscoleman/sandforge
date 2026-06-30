@@ -193,10 +193,11 @@ func (a *App) Promote(name, from, to string) error {
 
 // GraduateResult summarizes a graduate run.
 type GraduateResult struct {
-	Report     *prd.Report
-	PRBody     string
-	SquashSHA  string
-	BranchName string
+	Report       *prd.Report
+	PRBody       string
+	SquashSHA    string
+	BranchName   string // the curated squash branch name (sandforge-graduate)
+	SourceBranch string // the branch that was graduated (what upstream must actually publish)
 }
 
 // Graduate rebases onto fresh upstream, spins the deploy-target stack, runs PRD validation against
@@ -293,7 +294,7 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs, skipSCs []s
 	})
 
 	// 4. assemble the curated squash commit + PR body (design §7)
-	gr := &GraduateResult{Report: rep, BranchName: "sandforge-graduate"}
+	gr := &GraduateResult{Report: rep, BranchName: "sandforge-graduate", SourceBranch: branch}
 	prdReport := rep.Markdown(p)
 	if rep.Passed() {
 		sha, err := a.assembleSquash(wd, name, branch, prdReport)
@@ -390,10 +391,15 @@ func (a *App) Upstream(name string, gr *GraduateResult) (*forge.PullRequest, err
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	// re-create the squashed branch: clone the working branch, rebuild squash against upstream, push.
+	// re-create the squashed branch: clone the GRADUATED branch (not always main), rebuild squash
+	// against upstream, push — so `upstream <repo> <branch>` publishes exactly what it validated.
+	srcBranch := gr.SourceBranch
+	if srcBranch == "" {
+		srcBranch = "main"
+	}
 	wkURL := a.authedRepoURL(name)
-	if out, err := runGit(tmp, "clone", "-b", "main", wkURL, "r"); err != nil {
-		return nil, fmt.Errorf("clone working: %w\n%s", err, out)
+	if out, err := runGit(tmp, "clone", "-b", srcBranch, wkURL, "r"); err != nil {
+		return nil, fmt.Errorf("clone working branch %s: %w\n%s", srcBranch, err, out)
 	}
 	wd := filepath.Join(tmp, "r")
 	if out, err := runGit(wd, "remote", "add", "upstream", upURL); err != nil {
@@ -411,8 +417,8 @@ func (a *App) Upstream(name string, gr *GraduateResult) (*forge.PullRequest, err
 	if out, err := runGit(wd, "checkout", "-B", "sandforge-graduate", base); err != nil {
 		return nil, fmt.Errorf("checkout graduate base: %w\n%s", err, out)
 	}
-	if out, err := runGit(wd, "merge", "--squash", "origin/main"); err != nil {
-		return nil, fmt.Errorf("squash merge: %w\n%s", err, out)
+	if out, err := runGit(wd, "merge", "--squash", "origin/"+srcBranch); err != nil {
+		return nil, fmt.Errorf("squash merge origin/%s: %w\n%s", srcBranch, err, out)
 	}
 	if out, err := runGit(wd, "commit", "-m", fmt.Sprintf("Sandforge: graduate %s", name)); err != nil {
 		// "nothing to commit" means there is no delta to upstream — refuse to open an empty PR.
