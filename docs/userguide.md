@@ -3,7 +3,8 @@
 > **Sandforge is the fastest, fully-local inner loop of the AI SDLC.** It stands up a local Git
 > forge (Forgejo) + a warm GitHub-Actions runner (`act_runner`) with **one command**, so one or
 > more AI coding agents can iterate code → review → fix → run real CI, then graduate **one clean
-> PR** to your real upstream (GitHub/GitLab/Forgejo).
+> PR** to your real upstream. (Today `sandforge upstream` opens that PR on **GitHub** via `gh`,
+> or on the local-default **Forgejo** via its API; GitLab/other hosts are planned.)
 >
 > **You do not need this repository.** Install the single `sandforge` binary and you have
 > everything — all deploy assets are embedded.

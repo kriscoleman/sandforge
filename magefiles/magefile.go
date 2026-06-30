@@ -42,6 +42,9 @@ const (
 // so the binary is always self-contained and current.
 func Build() error {
 	mg.Deps(GenAssets)
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil { // bin/ may not exist on a fresh checkout
+		return err
+	}
 	fmt.Println("• build", bin)
 	return sh.RunV(goBin(), "build", "-o", bin, pkg)
 }
