@@ -344,9 +344,10 @@ func (a *App) reviewHandoff(name, workBranch string) (time.Duration, int, error)
 // runner container env NOR any CI job log — proving the control plane does not forward the
 // developer's secrets into CI.
 func (a *App) scanIsolation(canary string) (string, bool) {
-	// 1. runner container environment (what's actually inside the container)
+	// 1. runner container environment (what's actually inside the container) — resolve the real
+	// container id via compose rather than assuming the <project>-act_runner-1 name.
 	env, _ := compose.Run(os.Environ(), "docker", "inspect", "--format",
-		"{{range .Config.Env}}{{println .}}{{end}}", a.Cfg.Project+"-act_runner-1")
+		"{{range .Config.Env}}{{println .}}{{end}}", a.runnerContainerID(a.Cfg.ComposeEnv()))
 	banned := []string{"GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "GITLAB_TOKEN", "NPM_TOKEN"}
 	for _, b := range banned {
 		for _, line := range strings.Split(env, "\n") {

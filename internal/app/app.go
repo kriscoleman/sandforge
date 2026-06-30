@@ -349,8 +349,19 @@ func (a *App) ensureRunner(env []string) error {
 // LOUD. Readiness is the positive daemon signal in the container's own logs; failure is detected
 // fast (a crash-looping container) and reported with the real underlying error — never the old
 // silent "did not come online" with no cause.
+// runnerContainerID resolves the act_runner container's real ID via compose, so we don't assume
+// the `<project>-act_runner-1` naming (Compose normalizes project names, lowercasing/stripping
+// punctuation). Falls back to the conventional name if compose can't answer.
+func (a *App) runnerContainerID(env []string) string {
+	out, err := compose.Compose(env, a.ComposeFile, "ps", "-q", "act_runner")
+	if id := strings.TrimSpace(out); err == nil && id != "" {
+		return strings.Split(id, "\n")[0] // first line = the (single) runner container id
+	}
+	return a.Cfg.Project + "-act_runner-1"
+}
+
 func (a *App) waitRunnerOnline(env []string, timeout time.Duration) error {
-	container := a.Cfg.Project + "-act_runner-1"
+	container := a.runnerContainerID(env)
 	deadline := time.Now().Add(timeout)
 	// Positive signals forgejo-runner emits once the daemon has connected to the Forgejo instance.
 	online := []string{"declared successfully", "poller", "Successfully pinged the Forgejo instance server", "is online"}
