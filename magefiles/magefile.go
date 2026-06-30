@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
@@ -115,6 +116,7 @@ func GenAssets() error {
 	}
 	defer out.Close()
 	gz := gzip.NewWriter(out)
+	gz.ModTime = time.Time{} // don't embed the current time in the gzip header (keeps output stable)
 	tw := tar.NewWriter(gz)
 	// Defer closes (nil-guarded) so an early error return still flushes/closes the writers and
 	// releases fds; the explicit closes below capture errors on the success path, then nil the
@@ -132,7 +134,8 @@ func GenAssets() error {
 		if err != nil {
 			return err
 		}
-		hdr := &tar.Header{Name: f, Mode: int64(info.Mode().Perm()), Size: info.Size(), Typeflag: tar.TypeReg}
+		// Fixed ModTime (epoch) so identical inputs produce a byte-identical tarball — no git churn.
+		hdr := &tar.Header{Name: f, Mode: int64(info.Mode().Perm()), Size: info.Size(), Typeflag: tar.TypeReg, ModTime: time.Unix(0, 0)}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}

@@ -173,6 +173,15 @@ func DetectDockerGID(runnerImage, socketPath string) (string, error) {
 	if socketPath == "" {
 		socketPath = "/var/run/docker.sock"
 	}
+	// Validate the host path BEFORE bind-mounting it: a missing or non-socket path would otherwise
+	// get mounted as a directory and yield a misleading gid. Fail loud with the remedy instead.
+	fi, err := os.Stat(socketPath)
+	if err != nil {
+		return "", fmt.Errorf("docker socket %q not found: %w (set SANDFORGE_DOCKER_SOCKET to the right path)", socketPath, err)
+	}
+	if fi.Mode()&os.ModeSocket == 0 {
+		return "", fmt.Errorf("docker socket %q is not a unix socket (mode %s) — set SANDFORGE_DOCKER_SOCKET", socketPath, fi.Mode())
+	}
 	cmd := exec.Command("docker", "run", "--rm",
 		"-v", socketPath+":/var/run/docker.sock",
 		"--entrypoint", "stat", runnerImage,
