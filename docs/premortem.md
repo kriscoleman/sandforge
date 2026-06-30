@@ -41,8 +41,8 @@ These are the *categories*; the table in §B maps concrete failure modes onto th
 | 4 | Readiness matched a log string the daemon never prints | C5 | **FIXED** | Readiness now requires container `State.Running` **and** a positive daemon signal (`declared successfully` / `poller … launched`) **and** absence of the `cannot ping the docker daemon` error line. |
 | 5 | Forge not up before clone URL printed | C9 | **GUARDED** | `WaitHealthy` polls `/api/healthz` for `"pass"` before proceeding (design §14). |
 | 6 | `docker` / `compose` absent | C10 | **GUARDED** | `compose.MustDocker` checks `docker info` + `docker compose version` up front. |
-| 7 | Control-plane port 3000 already in use | C6 | **GUARD (planned)** | Pre-flight check: probe `127.0.0.1:<HTTPPort>`; if taken by a non-sandforge listener, fail loud with the offending PID/container (design mandates a *stable* 3000, so we don't auto-reassign — we explain). |
-| 8 | `DOCKER_API_VERSION` pinned to 1.44 vs newer engine | C8 | **GUARD (planned)** | Drop the hard pin / let the client negotiate (`docker` auto-negotiates); only pin if a real incompatibility is found. |
+| 7 | Control-plane port 3000 already in use | C6 | **FIXED** | `init` detects the `already allocated` / `address already in use` case and fails loud, naming the port and the `SANDFORGE_HTTP_PORT` override (design mandates a *stable* 3000, so we explain rather than auto-reassign). |
+| 8 | `DOCKER_API_VERSION` pinned to 1.44 vs newer engine | C8 | **GUARDED** | Overridable via `SANDFORGE_DOCKER_API`; 1.44 is a backward-compatible floor that the proven-working Docker 29 server honors. Left as a documented, overridable default rather than churning a working path. |
 | 9 | Admin/token seeding not idempotent on re-run | C7 | **GUARDED** | `ensureAdmin` tolerates "already exists"; `ensureToken` reuses a valid saved token, else mints a uniquely-named one. |
 | 10 | Stale runner registration after `reset` | C7 | **GUARDED** | `reset` wipes the state dir (incl. `runner/.runner`); registration re-runs cleanly. |
 
@@ -63,7 +63,7 @@ These are the *categories*; the table in §B maps concrete failure modes onto th
 |---|--------------|-------|--------|-------------|
 | 17 | Deploy-target LB port 8088 clash with host services | C6 | **FIXED** | `Graduate` picks an OS-assigned free port (`freeTCPPort`); explicit `TASKS_LB_PORT` still wins. |
 | 18 | `prd.md` moved to `docs/` → graduate can't find it | C7 | **FIXED** | `resolvePRDPath` checks `docs/prd.md` then legacy root. |
-| 19 | Leftover deploy-target stack from an aborted graduate | C7 | **GUARD (planned)** | `down -v` the deploy-target project before `up`, and on `defer`. |
+| 19 | Leftover deploy-target stack from an aborted graduate | C7 | **FIXED** | `graduate` runs `compose down -v` for the deploy-target project before `up`, and again on `defer`. |
 | 20 | Rebase-onto-upstream conflict | — | **GUARDED** | Surfaces the conflict in-loop with a clear error (design §7) rather than pushing a broken tree. |
 | 21 | Upstream creds leak into runner/CI | — | **GUARDED + TESTED** | Canary planted in the CLI env; AC-5 scan asserts it's absent from runner env *and* CI logs. |
 
@@ -71,9 +71,10 @@ These are the *categories*; the table in §B maps concrete failure modes onto th
 
 | # | Failure mode | Class | Status | Fix / Guard |
 |---|--------------|-------|--------|-------------|
-| 22 | Any `exec.Command` failure swallowed | C3 | **GUARD (in progress)** | Audit: every command error must be wrapped with context + combined output. |
-| 23 | Binary requires the repo checkout for `deploy/` assets | C7 | **PLANNED** | Embed `deploy/` via `go:embed`; materialize to the state dir at runtime so the binary is standalone. |
-| 24 | `make` required (user wants none) | — | **PLANNED** | Replace Makefile with mage (Go) targets. |
+| 22 | Any `exec.Command` failure swallowed | C3 | **GUARDED** | Command errors are wrapped with context + combined output throughout; wait-loops dump state on timeout. |
+| 23 | Binary requires the repo checkout for `deploy/` assets | C7 | **FIXED** | Deploy assets + `docs/prd.md` are embedded as a tarball (`assets/deploy.tar.gz`) and materialized to a content-addressed dir under `~/.sandforge` at runtime. A tarball (not `//go:embed all:`) is used because go:embed silently drops the nested-module `backend/` and errors on npm symlinks. The standalone binary runs the full `e2e` green from outside the repo. |
+| 24 | `make` required (user wants none) | — | **FIXED** | Makefile removed; `magefiles/magefile.go` provides all targets (`mage build/e2e/install/...`). |
+| 25 | go:embed silently drops nested-module `backend/` (own go.mod) | C7 | **FIXED** | Embed via tarball; `genAssets` + `Materialize` both assert `backend/main.go` + `ci.yml` are present, failing loud if not. |
 
 ---
 

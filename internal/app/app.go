@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	sandforge "sandforge"
 	"sandforge/internal/compose"
 	"sandforge/internal/config"
 	"sandforge/internal/forge"
@@ -30,7 +31,18 @@ type App struct {
 func New(quiet bool) (*App, error) {
 	root, err := findRepoRoot()
 	if err != nil {
-		return nil, err
+		// No source tree on disk (the common case: a user ran the installed binary anywhere).
+		// Materialize the embedded deploy assets and use them as the root — this is what makes
+		// the binary standalone: users need the binary, not this repo.
+		home, herr := os.UserHomeDir()
+		if herr != nil {
+			return nil, fmt.Errorf("locate home dir for embedded assets: %w", herr)
+		}
+		mat, merr := sandforge.Materialize(filepath.Join(home, ".sandforge"))
+		if merr != nil {
+			return nil, fmt.Errorf("could not use embedded assets (%w); also no source repo found (%v)", merr, err)
+		}
+		root = mat
 	}
 	cfg, err := config.Load(root)
 	if err != nil {
@@ -90,6 +102,11 @@ func (a *App) Init() error {
 
 	a.Log.Step("init: bringing up control plane (postgres + forgejo + lb)")
 	if out, err := compose.Compose(env, a.ComposeFile, "up", "-d", "--wait", "postgres", "forgejo", "lb"); err != nil {
+		if strings.Contains(out, "already allocated") || strings.Contains(out, "address already in use") {
+			return fmt.Errorf("compose up control plane: the forge port %d is already in use by another process.\n"+
+				"  free it, or set SANDFORGE_HTTP_PORT to a different port, then retry.\n%s\n%w",
+				a.Cfg.HTTPPort, out, err)
+		}
 		return fmt.Errorf("compose up control plane: %w\n%s", err, out)
 	}
 

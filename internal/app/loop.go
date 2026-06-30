@@ -227,6 +227,9 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs, skipSCs []s
 	dtEnv := append(os.Environ(),
 		"TASKS_PROJECT="+dtProject, "TASKS_LB_PORT="+lbPort)
 	a.Log.Step("graduate: spinning deploy-target stack on :%s", lbPort)
+	// Clear any leftover deploy-target from a previously crashed graduate (same project name) so we
+	// never build on top of stale containers/volumes.
+	compose.Compose(dtEnv, dtCompose, "down", "-v")
 	upStart := time.Now()
 	if out, err := compose.Compose(dtEnv, dtCompose, "up", "-d", "--build", "--wait"); err != nil {
 		compose.Compose(dtEnv, dtCompose, "logs", "--tail", "50")
