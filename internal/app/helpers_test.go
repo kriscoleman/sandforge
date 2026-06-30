@@ -19,6 +19,26 @@ func TestFreeTCPPort(t *testing.T) {
 	l.Close()
 }
 
+func TestRunnerLogReady(t *testing.T) {
+	online := []string{"declared successfully", "poller", "is online"}
+	// online signal, no error -> ready
+	if !runnerLogReady("starting\nrunner declared successfully\n[poller 0] launched\n", online) {
+		t.Error("should be ready (online, no error)")
+	}
+	// error AFTER online -> NOT ready (a later crash)
+	if runnerLogReady("declared successfully\ncannot ping the docker daemon\n", online) {
+		t.Error("should NOT be ready (error after online)")
+	}
+	// online AFTER a stale early error -> ready
+	if !runnerLogReady("cannot ping the docker daemon\n...recovered...\nis online\n", online) {
+		t.Error("should be ready (online after stale error)")
+	}
+	// no online signal at all -> NOT ready
+	if runnerLogReady("starting runner daemon\n", online) {
+		t.Error("should NOT be ready (no online signal)")
+	}
+}
+
 func TestContainsAny(t *testing.T) {
 	if !containsAny("the runner declared successfully now", []string{"nope", "declared successfully"}) {
 		t.Error("should match")

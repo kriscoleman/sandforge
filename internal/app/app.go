@@ -374,10 +374,10 @@ func (a *App) waitRunnerOnline(env []string, timeout time.Duration) error {
 				"act_runner is crash-looping (restarting=%v, restartCount=%d) — it is not staying up", restarting, rc))
 		}
 		out, _ := compose.Compose(env, a.ComposeFile, "logs", "--no-color", "--tail", "60", "act_runner")
-		// Require the container to be Up AND a positive daemon signal AND no fatal error line —
-		// "Starting runner daemon" alone is printed even right before the socket-permission crash,
-		// so it only counts when the container is actually staying up.
-		if a.containerUp(container) && containsAny(out, online) && !strings.Contains(out, "cannot ping the docker daemon") {
+		// Require the container to be Up AND the MOST RECENT online signal to come after the most
+		// recent fatal ping error — so a stale early error (or a stale earlier "online" before a
+		// later crash) in the tail can't produce a false verdict either way.
+		if a.containerUp(container) && runnerLogReady(out, online) {
 			a.Log.Event("runner", "online", map[string]any{"gid": a.Cfg.DockerGID})
 			return nil
 		}
@@ -393,6 +393,21 @@ func containsAny(s string, subs []string) bool {
 		}
 	}
 	return false
+}
+
+// runnerLogReady reports whether the runner is connected: a positive online signal exists in the
+// logs AND its most-recent occurrence is later than the most-recent fatal "cannot ping the docker
+// daemon" line. Comparing positions (not mere presence) means a stale early error — or a stale
+// earlier "online" before a later crash — in the tailed window can't flip the verdict either way.
+func runnerLogReady(logs string, online []string) bool {
+	lastErr := strings.LastIndex(logs, "cannot ping the docker daemon")
+	lastOK := -1
+	for _, sig := range online {
+		if i := strings.LastIndex(logs, sig); i > lastOK {
+			lastOK = i
+		}
+	}
+	return lastOK >= 0 && lastOK > lastErr
 }
 
 // runnerFailure builds a rich, actionable error: the symptom + the GID we injected + the last log
