@@ -1,4 +1,4 @@
-// Command sandforge is the developer's control plane for the inner-loop SDLC forge (goal.md).
+// Command sandforge is the developer's control plane for the inner-loop SDLC forge (docs/goal.md).
 // Agents never call this — they just `git` against the forge. The CLI is the human's surface.
 package main
 
@@ -6,9 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 
-	"sandforge/internal/app"
+	"github.com/jpoley/sandforge/internal/app"
 )
 
 const usage = `sandforge — one-command local inner-loop SDLC forge
@@ -22,12 +21,12 @@ COMMANDS:
   status                     One-screen instance summary.
   logs [service] [-f]        Tail control-plane (or a service's) logs.
   graduate <repo> <branch>   Rebase onto upstream, spin deploy-target, run e2e + PRD validation.
-  upstream <repo>            Push graduated branch + open the upstream PR (only prod-touching cmd).
+  upstream <repo> <branch>   Graduate, then open the upstream PR (only prod-touching cmd).
   e2e [--no-playwright]      Stand it up and run the WHOLE closed loop, validating every AC.
   reset                      Wipe instance state + rotate credentials.
   down [--keep]              Tear down the control plane (optionally keep volumes).
 
-Defaults are embedded and sensible (goal.md); override via sandforge.yaml or SANDFORGE_* env.
+Defaults are embedded and sensible (docs/goal.md); override via sandforge.yaml or SANDFORGE_* env.
 `
 
 func main() {
@@ -70,8 +69,7 @@ func main() {
 		if len(args) < 2 {
 			die(fmt.Errorf("usage: sandforge graduate <repo> <branch>"))
 		}
-		prdPath := filepath.Join(a.Cfg.RepoRoot, "prd.md")
-		gr, err := a.Graduate(args[0], args[1], prdPath, nil)
+		gr, err := a.Graduate(args[0], args[1], "", nil, nil)
 		if err != nil {
 			die(err)
 		}
@@ -80,7 +78,28 @@ func main() {
 			os.Exit(1)
 		}
 	case "upstream":
-		die(fmt.Errorf("run `sandforge graduate` then `upstream` in one session, or use `sandforge e2e`; standalone upstream needs a prior graduate artifact"))
+		// Production-touching: graduate (rebase + e2e + PRD gates) then open the upstream PR. The
+		// gates block the PR on any failed staging-main criterion, so this never ships un-validated.
+		if len(args) < 2 {
+			die(fmt.Errorf("usage: sandforge upstream <repo> <branch>"))
+		}
+		gr, err := a.Graduate(args[0], args[1], "", nil, nil)
+		if err != nil {
+			die(err)
+		}
+		if !gr.Report.Passed() {
+			fmt.Print(gr.PRBody)
+			die(fmt.Errorf("upstream blocked: %d staging-main gate(s) failed", len(gr.Report.BlockingFails)))
+		}
+		pr, err := a.Upstream(args[0], gr)
+		if err != nil {
+			die(err)
+		}
+		if pr.Number > 0 {
+			fmt.Printf("opened upstream PR #%d: %s\n", pr.Number, pr.URL)
+		} else {
+			fmt.Printf("opened upstream PR: %s\n", pr.URL)
+		}
 	case "e2e":
 		fs := flag.NewFlagSet("e2e", flag.ExitOnError)
 		noPW := fs.Bool("no-playwright", false, "skip Playwright UI criteria (SC-6/SC-7)")

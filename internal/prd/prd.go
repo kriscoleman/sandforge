@@ -1,9 +1,10 @@
 // Package prd parses the machine-readable PRD (prd.md frontmatter) and runs each success
-// criterion against the running deploy-target stack, emitting a per-criterion report (goal.md
+// criterion against the running deploy-target stack, emitting a per-criterion report (docs/goal.md
 // AC-7, design §7). The PRD is the single source of truth for "done".
 package prd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -72,7 +73,7 @@ type Report struct {
 	BlockingFails []Result // failed staging-main criteria — these block `upstream`
 }
 
-// Passed reports whether `upstream` may proceed (no failed staging-main gate, goal.md AC-7).
+// Passed reports whether `upstream` may proceed (no failed staging-main gate, docs/goal.md AC-7).
 func (r *Report) Passed() bool { return len(r.BlockingFails) == 0 }
 
 // Runner executes a criterion's verify check. The deploy target supplies verify.sh <id>.
@@ -81,10 +82,16 @@ type Runner struct {
 	WorkDir      string   // cwd for the script (deploy/tasks-app)
 	Env          []string // BASE_URL, COMPOSE, TASKS_* etc.
 	Only         []string // if non-empty, only run these criterion ids; others Skipped
+	Skip         []string // criterion ids to skip (e.g. SC-6/SC-7 when Playwright is disabled)
 	Timeout      time.Duration
 }
 
 func (rn *Runner) only(id string) bool {
+	for _, s := range rn.Skip {
+		if s == id {
+			return false
+		}
+	}
 	if len(rn.Only) == 0 {
 		return true
 	}
@@ -113,13 +120,26 @@ func (rn *Runner) Validate(p *PRD, emit func(Result)) *Report {
 			continue
 		}
 		start := time.Now()
-		cmd := exec.Command("bash", rn.VerifyScript, c.ID)
+		// Enforce the per-criterion timeout (the field was previously unused): a hung verify.sh
+		// must FAIL loud, not block the whole CLI forever (and leave the deploy-target stack up).
+		ctx, cancel := context.WithTimeout(context.Background(), rn.Timeout)
+		cmd := exec.CommandContext(ctx, "bash", rn.VerifyScript, c.ID)
 		cmd.Dir = rn.WorkDir
 		cmd.Env = rn.Env
+		// Run verify.sh in its own process group and, on timeout, kill the WHOLE group — otherwise
+		// a child (curl/sleep) outlives the killed bash, keeps the output pipe open, and the CLI
+		// hangs anyway despite the deadline. Unix-only (build-tagged); a no-op elsewhere.
+		setProcGroupKill(cmd)
 		out, err := cmd.CombinedOutput()
+		cancel()
 		res.Elapsed = time.Since(start)
 		res.Output = strings.TrimSpace(string(out))
-		res.Pass = err == nil
+		if ctx.Err() == context.DeadlineExceeded {
+			res.Pass = false
+			res.Output += fmt.Sprintf("\n[verify timed out after %s]", rn.Timeout)
+		} else {
+			res.Pass = err == nil
+		}
 		rep.Results = append(rep.Results, res)
 		if !res.Pass && c.Gate == "staging-main" {
 			rep.BlockingFails = append(rep.BlockingFails, res)

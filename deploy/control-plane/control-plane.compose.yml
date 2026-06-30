@@ -87,13 +87,16 @@ services:
         condition: service_healthy
     # Grant access to the host docker socket (no DinD — design §5.1). The socket's group
     # varies per host; the CLI detects it and injects SANDFORGE_DOCKER_GID.
+    # REQUIRED — no silent default. The sandforge CLI detects the real in-container docker-socket
+    # gid and injects it; a missing value fails loud here instead of guessing 1001 and crash-looping
+    # the runner on 'permission denied' (premortem C3). Set it yourself only if running compose directly.
     group_add:
-      - "${SANDFORGE_DOCKER_GID:-1001}"
+      - "${SANDFORGE_DOCKER_GID:?run via the sandforge CLI, which detects the docker-socket gid; or set SANDFORGE_DOCKER_GID}"
     environment:
       DOCKER_HOST: unix:///var/run/docker.sock
       DOCKER_API_VERSION: "${SANDFORGE_DOCKER_API:-1.44}"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ${SANDFORGE_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
       - ${SANDFORGE_RUNNER_DIR:-./runner}:/data
     # The runner is registered + started by the CLI's bootstrap (design §14): it writes
     # /data/.runner + /data/config.yml then runs `act_runner daemon`. entrypoint overridden:

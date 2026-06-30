@@ -3,20 +3,29 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
-	"sandforge/internal/compose"
-	"sandforge/internal/forge"
-	"sandforge/internal/prd"
+	"github.com/jpoley/sandforge/internal/compose"
+	"github.com/jpoley/sandforge/internal/forge"
+	"github.com/jpoley/sandforge/internal/prd"
 )
+
+// worktreeMu serializes `git worktree add/remove` on a shared bare repo. Concurrent worktree
+// registration mutates shared .git/worktrees bookkeeping and takes ref/packed-refs locks that git
+// does not retry — a real intermittent-failure source in the 3-agent fan-out (AC-4). The push +
+// CI wait stay fully parallel; only the worktree admin step is serialized.
+var worktreeMu sync.Mutex
 
 // repoMeta records where an imported repo came from (for graduate rebase / upstream push).
 type repoMeta struct {
-	Name        string `json:"name"`
-	UpstreamURL string `json:"upstream_url"`  // git URL we rebase onto / push to at upstream
+	Name         string `json:"name"`
+	UpstreamURL  string `json:"upstream_url"`  // git URL we rebase onto / push to at upstream
 	UpstreamRepo string `json:"upstream_repo"` // forge repo name acting as upstream (local default)
 }
 
@@ -48,7 +57,7 @@ func (a *App) Import(upstreamURL, name string) error {
 	if name == "" {
 		name = strings.TrimSuffix(filepath.Base(upstreamURL), ".git")
 	}
-	a.Log.Step("import: seeding %s from %s", name, upstreamURL)
+	a.Log.Step("import: seeding %s from %s", name, redactCreds(upstreamURL))
 
 	// 1. create the working forge repo (empty)
 	if _, err := a.Client.CreateRepo(name, "main", false); err != nil {
@@ -87,19 +96,19 @@ func (a *App) Import(upstreamURL, name string) error {
 	if err := a.saveMeta(m); err != nil {
 		return err
 	}
-	a.Log.Decision("D-IMPORT", "Imported "+name, "seeded working repo + bare clone; upstream kept as remote", "design.md#12")
+	a.Log.Decision("D-IMPORT", "Imported "+name, "seeded working repo + bare clone; upstream kept as remote", "docs/design.md#12")
 	a.Log.Event("import", "done", map[string]any{"repo": name, "clone": a.Cfg.CloneURL() + "/" + a.Cfg.Admin.Org + "/" + name})
 	return nil
 }
 
 // AgentResult captures one simulated agent's inner-loop measurement (AC-1/AC-4).
 type AgentResult struct {
-	Agent    string
-	Branch   string
-	HeadSHA  string
-	Green    bool
-	Elapsed  time.Duration
-	Status   string
+	Agent   string
+	Branch  string
+	HeadSHA string
+	Green   bool
+	Elapsed time.Duration
+	Status  string
 }
 
 // SimulateAgent acts as an AI agent: it creates a worktree-isolated branch work/<agent>/<slug>,
@@ -111,11 +120,22 @@ func (a *App) SimulateAgent(name, agent, slug, changeFile, changeContent string)
 	os.RemoveAll(wt)
 	_ = os.MkdirAll(filepath.Dir(wt), 0o700)
 
-	// isolated worktree off the shared bare clone (design §8)
-	if out, err := runGit(bare, "worktree", "add", "-f", "-B", branch, wt, "main"); err != nil {
-		return nil, fmt.Errorf("worktree add: %w\n%s", err, out)
+	// isolated worktree off the shared bare clone (design §8). Serialize the worktree-admin step
+	// (the push + CI wait below stay parallel) to avoid concurrent ref/packed-refs lock contention.
+	worktreeMu.Lock()
+	addOut, addErr := runGit(bare, "worktree", "add", "-f", "-B", branch, wt, "main")
+	worktreeMu.Unlock()
+	if addErr != nil {
+		// Include git's own output (the actual "cannot lock ref"/contention message) plus the
+		// current worktree list — both are what you need to diagnose this path.
+		list, _ := runGit(bare, "worktree", "list")
+		return nil, fmt.Errorf("worktree add %s: %w\n%s\n--- worktrees ---\n%s", branch, addErr, addOut, list)
 	}
-	defer runGit(bare, "worktree", "remove", "--force", wt)
+	defer func() {
+		worktreeMu.Lock()
+		runGit(bare, "worktree", "remove", "--force", wt)
+		worktreeMu.Unlock()
+	}()
 
 	// make the change
 	target := filepath.Join(wt, changeFile)
@@ -127,8 +147,12 @@ func (a *App) SimulateAgent(name, agent, slug, changeFile, changeContent string)
 	if out, err := runGit(wt, "commit", "-m", fmt.Sprintf("%s: %s", agent, slug)); err != nil {
 		return nil, fmt.Errorf("commit: %w\n%s", err, out)
 	}
-	shaOut, _ := runGit(wt, "rev-parse", "HEAD")
+	shaOut, err := runGit(wt, "rev-parse", "HEAD")
 	head := strings.TrimSpace(shaOut)
+	if err != nil || head == "" {
+		// An empty head would match an arbitrary run in WaitRunComplete → a false result. Fail loud.
+		return nil, fmt.Errorf("resolve HEAD for %s: %v\n%s", branch, err, shaOut)
+	}
 
 	// push the work branch to the forge (triggers warm CI)
 	start := time.Now()
@@ -156,7 +180,9 @@ func (a *App) Promote(name, from, to string) error {
 		return fmt.Errorf("clone: %w\n%s", err, out)
 	}
 	wd := filepath.Join(tmp, "r")
-	runGit(wd, "checkout", to)
+	if out, err := runGit(wd, "checkout", to); err != nil {
+		return fmt.Errorf("checkout %s: %w\n%s", to, err, out)
+	}
 	if out, err := runGit(wd, "merge", "--no-ff", "-m", fmt.Sprintf("promote %s -> %s", from, to), "origin/"+from); err != nil {
 		return fmt.Errorf("merge %s->%s: %w\n%s", from, to, err, out)
 	}
@@ -169,15 +195,19 @@ func (a *App) Promote(name, from, to string) error {
 
 // GraduateResult summarizes a graduate run.
 type GraduateResult struct {
-	Report     *prd.Report
-	PRBody     string
-	SquashSHA  string
-	BranchName string
+	Report       *prd.Report
+	PRBody       string
+	SquashSHA    string
+	BranchName   string // the curated squash branch name (sandforge-graduate)
+	SourceBranch string // the branch that was graduated (what upstream must actually publish)
 }
 
 // Graduate rebases onto fresh upstream, spins the deploy-target stack, runs PRD validation against
 // it, tears it down, and (on pass) assembles the curated squash commit + PR body (design §6/§7).
-func (a *App) Graduate(name, branch string, prdPath string, onlySCs []string) (*GraduateResult, error) {
+func (a *App) Graduate(name, branch string, prdPath string, onlySCs, skipSCs []string) (*GraduateResult, error) {
+	if prdPath == "" {
+		prdPath = a.resolvePRDPath()
+	}
 	m, err := a.loadMeta(name)
 	if err != nil {
 		return nil, fmt.Errorf("load meta (import first?): %w", err)
@@ -199,8 +229,8 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs []string) (*
 	if out, err := runGit(wd, "fetch", "upstream"); err != nil {
 		return nil, fmt.Errorf("fetch upstream: %w\n%s", err, out)
 	}
-	// determine upstream default branch
-	upBranch := "main"
+	// determine upstream default branch (don't assume main — a repo may use master/trunk)
+	upBranch := a.upstreamDefaultBranch(wd)
 	if out, err := runGit(wd, "rebase", "upstream/"+upBranch); err != nil {
 		return nil, fmt.Errorf("rebase onto upstream/%s failed (resolve conflicts in-loop): %w\n%s", upBranch, err, out)
 	}
@@ -208,11 +238,24 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs []string) (*
 	// 2. spin the deploy-target stack on demand (design §6)
 	dtDir := filepath.Join(a.Cfg.RepoRoot, "deploy", "tasks-app")
 	dtCompose := filepath.Join(dtDir, "deploy-target.compose.yml")
-	lbPort := envOr("TASKS_LB_PORT", "8088")
+	// The deploy-target LB port is ephemeral (the stack is spun on demand and torn down). A fixed
+	// 8088 collides with whatever else the developer is running on their daily-driver Docker host,
+	// so default to an OS-assigned free port; an explicit TASKS_LB_PORT still wins.
+	lbPort := os.Getenv("TASKS_LB_PORT")
+	if lbPort == "" {
+		p, err := freeTCPPort()
+		if err != nil {
+			return nil, fmt.Errorf("graduate: could not find a free port for the deploy-target LB: %w", err)
+		}
+		lbPort = p
+	}
 	dtProject := a.Cfg.Project + "-tasks"
 	dtEnv := append(os.Environ(),
 		"TASKS_PROJECT="+dtProject, "TASKS_LB_PORT="+lbPort)
 	a.Log.Step("graduate: spinning deploy-target stack on :%s", lbPort)
+	// Clear any leftover deploy-target from a previously crashed graduate (same project name) so we
+	// never build on top of stale containers/volumes.
+	compose.Compose(dtEnv, dtCompose, "down", "-v")
 	upStart := time.Now()
 	if out, err := compose.Compose(dtEnv, dtCompose, "up", "-d", "--build", "--wait"); err != nil {
 		compose.Compose(dtEnv, dtCompose, "logs", "--tail", "50")
@@ -234,6 +277,8 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs []string) (*
 		VerifyScript: filepath.Join(dtDir, "verify.sh"),
 		WorkDir:      dtDir,
 		Only:         onlySCs,
+		Skip:         skipSCs,
+		Timeout:      5 * time.Minute, // explicit per-criterion cap (don't rely on Validate's default)
 		Env: append(dtEnv,
 			"BASE_URL=http://127.0.0.1:"+lbPort,
 			"COMPOSE="+dtCompose,
@@ -252,7 +297,7 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs []string) (*
 	})
 
 	// 4. assemble the curated squash commit + PR body (design §7)
-	gr := &GraduateResult{Report: rep, BranchName: "sandforge-graduate"}
+	gr := &GraduateResult{Report: rep, BranchName: "sandforge-graduate", SourceBranch: branch}
 	prdReport := rep.Markdown(p)
 	if rep.Passed() {
 		sha, err := a.assembleSquash(wd, name, branch, prdReport)
@@ -269,9 +314,9 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs []string) (*
 	os.WriteFile(filepath.Join(artDir, "prd-report.md"), []byte(prdReport), 0o644)
 
 	if rep.Passed() {
-		a.Log.Decision("D-GRADUATE", "PRD validation passed for "+name, "all staging-main gates green; curated squash assembled", "goal.md#AC-7")
+		a.Log.Decision("D-GRADUATE", "PRD validation passed for "+name, "all staging-main gates green; curated squash assembled", "docs/goal.md#AC-7")
 	} else {
-		a.Log.Decision("D-GRADUATE-BLOCK", "PRD validation blocked "+name, fmt.Sprintf("%d staging-main gate(s) failed", len(rep.BlockingFails)), "goal.md#AC-7")
+		a.Log.Decision("D-GRADUATE-BLOCK", "PRD validation blocked "+name, fmt.Sprintf("%d staging-main gate(s) failed", len(rep.BlockingFails)), "docs/goal.md#AC-7")
 	}
 	return gr, nil
 }
@@ -280,8 +325,12 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs []string) (*
 // branch, and pushes it to the upstream forge repo. Returns the squash commit SHA.
 func (a *App) assembleSquash(wd, name, branch, prdReport string) (string, error) {
 	// squash everything since the upstream merge-base into one commit
-	base, _ := runGit(wd, "merge-base", "upstream/main", "HEAD")
-	base = strings.TrimSpace(base)
+	upBranch := a.upstreamDefaultBranch(wd)
+	baseOut, err := runGit(wd, "merge-base", "upstream/"+upBranch, "HEAD")
+	base := strings.TrimSpace(baseOut)
+	if err != nil || base == "" {
+		return "", fmt.Errorf("merge-base upstream/%s: %v\n%s", upBranch, err, baseOut)
+	}
 	if out, err := runGit(wd, "checkout", "-B", "sandforge-graduate", base); err != nil {
 		return "", fmt.Errorf("checkout graduate base: %w\n%s", err, out)
 	}
@@ -293,8 +342,12 @@ func (a *App) assembleSquash(wd, name, branch, prdReport string) (string, error)
 		// nothing to commit means branch == upstream; treat as no-op error
 		return "", fmt.Errorf("commit squash: %w\n%s", err, out)
 	}
-	sha, _ := runGit(wd, "rev-parse", "HEAD")
-	return strings.TrimSpace(sha), nil
+	shaOut, err := runGit(wd, "rev-parse", "HEAD")
+	sha := strings.TrimSpace(shaOut)
+	if err != nil || sha == "" {
+		return "", fmt.Errorf("resolve squash commit sha: %v\n%s", err, shaOut)
+	}
+	return sha, nil
 }
 
 func (a *App) prBody(name, branch, prdReport string) string {
@@ -304,9 +357,9 @@ Curated from sandbox branch `+"`%s`"+` — squashed (default) after full e2e aga
 on-demand deploy-target stack.
 
 ## Specs & design
-- Goal: goal.md (acceptance criteria)
-- Design: design.md
-- PRD: prd.md (machine-checked below)
+- Goal: docs/goal.md (acceptance criteria)
+- Design: docs/design.md
+- PRD: docs/prd.md (machine-checked below)
 
 %s
 
@@ -322,52 +375,173 @@ func (a *App) Upstream(name string, gr *GraduateResult) (*forge.PullRequest, err
 		return nil, fmt.Errorf("nothing graduated for %s", name)
 	}
 	if !gr.Report.Passed() {
-		return nil, fmt.Errorf("refusing upstream: %d staging-main gate(s) failed (goal.md AC-7)", len(gr.Report.BlockingFails))
+		return nil, fmt.Errorf("refusing upstream: %d staging-main gate(s) failed (docs/goal.md AC-7)", len(gr.Report.BlockingFails))
 	}
 	m, err := a.loadMeta(name)
 	if err != nil {
 		return nil, err
 	}
 	upRepo := m.UpstreamRepo
-	if upRepo == "" {
-		return nil, fmt.Errorf("no local upstream forge repo recorded for %s", name)
+	// Two upstreams: the local-default forge repo (e2e / repeatable self-test) uses the Forgejo API;
+	// a real remote (imported with `sandforge import`) uses its git URL + `gh` to open the PR.
+	realRemote := upRepo == ""
+	var upURL string
+	if realRemote {
+		if m.UpstreamURL == "" {
+			return nil, fmt.Errorf("no upstream recorded for %s — run `sandforge import` first", name)
+		}
+		upURL = m.UpstreamURL
+	} else {
+		upURL = a.authedRepoURL(upRepo)
 	}
 
-	// push the squashed graduate branch into the upstream forge repo, then open a PR -> main
-	tmp, _ := os.MkdirTemp("", "sf-upstream-")
+	// push the squashed graduate branch into the upstream, then open a PR -> default branch
+	tmp, err := os.MkdirTemp("", "sf-upstream-")
+	if err != nil {
+		return nil, err
+	}
 	defer os.RemoveAll(tmp)
-	// re-create the squashed branch from the graduate artifact path: simplest is to re-run from
-	// the working repo; here we clone working branch, rebuild squash against upstream, push to upstream.
-	upURL := a.authedRepoURL(upRepo)
+	// re-create the squashed branch: clone the GRADUATED branch (not always main), rebuild squash
+	// against upstream, push — so `upstream <repo> <branch>` publishes exactly what it validated.
+	srcBranch := gr.SourceBranch
+	if srcBranch == "" {
+		srcBranch = "main"
+	}
 	wkURL := a.authedRepoURL(name)
-	if out, err := runGit(tmp, "clone", "-b", "main", wkURL, "r"); err != nil {
-		return nil, fmt.Errorf("clone working: %w\n%s", err, out)
+	if out, err := runGit(tmp, "clone", "-b", srcBranch, wkURL, "r"); err != nil {
+		return nil, fmt.Errorf("clone working branch %s: %w\n%s", srcBranch, err, out)
 	}
 	wd := filepath.Join(tmp, "r")
-	runGit(wd, "remote", "add", "upstream", upURL)
-	runGit(wd, "fetch", "upstream")
-	base, _ := runGit(wd, "merge-base", "upstream/main", "HEAD")
+	if out, err := runGit(wd, "remote", "add", "upstream", upURL); err != nil {
+		return nil, fmt.Errorf("add upstream remote: %w\n%s", err, out)
+	}
+	if out, err := runGit(wd, "fetch", "upstream"); err != nil {
+		return nil, fmt.Errorf("fetch upstream: %w\n%s", err, out)
+	}
+	upBranch := a.upstreamDefaultBranch(wd)
+	base, err := runGit(wd, "merge-base", "upstream/"+upBranch, "HEAD")
 	base = strings.TrimSpace(base)
-	runGit(wd, "checkout", "-B", "sandforge-graduate", base)
-	runGit(wd, "merge", "--squash", "origin/main")
-	runGit(wd, "commit", "-m", fmt.Sprintf("Sandforge: graduate %s", name))
+	if err != nil || base == "" {
+		return nil, fmt.Errorf("merge-base upstream/%s: %v\n%s", upBranch, err, base)
+	}
+	if out, err := runGit(wd, "checkout", "-B", "sandforge-graduate", base); err != nil {
+		return nil, fmt.Errorf("checkout graduate base: %w\n%s", err, out)
+	}
+	if out, err := runGit(wd, "merge", "--squash", "origin/"+srcBranch); err != nil {
+		return nil, fmt.Errorf("squash merge origin/%s: %w\n%s", srcBranch, err, out)
+	}
+	if out, err := runGit(wd, "commit", "-m", fmt.Sprintf("Sandforge: graduate %s", name)); err != nil {
+		// "nothing to commit" means there is no delta to upstream — refuse to open an empty PR.
+		return nil, fmt.Errorf("graduate produced no changes vs upstream/%s (refusing to open an empty PR): %w\n%s", upBranch, err, out)
+	}
 	if out, err := runGit(wd, "push", "-f", "upstream", "sandforge-graduate"); err != nil {
 		return nil, fmt.Errorf("push to upstream: %w\n%s", err, out)
 	}
-	pr, err := a.Client.CreatePR(a.Cfg.Admin.Org, upRepo, "sandforge-graduate", "main",
-		fmt.Sprintf("Sandforge graduation: %s", name), gr.PRBody)
+	title := fmt.Sprintf("Sandforge graduation: %s", name)
+	var pr *forge.PullRequest
+	if realRemote {
+		// Real upstream: open the PR with the host's existing gh/glab/tea auth (used ONLY here —
+		// these creds never reach the runner/agents, docs/goal.md AC-5).
+		pr, err = a.openRealUpstreamPR(wd, upURL, upBranch, "sandforge-graduate", title, gr.PRBody)
+	} else {
+		pr, err = a.Client.CreatePR(a.Cfg.Admin.Org, upRepo, "sandforge-graduate", upBranch, title, gr.PRBody)
+	}
 	if err != nil {
 		return nil, err
 	}
 	a.Log.Decision("D-UPSTREAM", "Opened upstream PR #"+fmt.Sprint(pr.Number)+" for "+name,
-		"single squash-by-default PR carrying specs+design+e2e+PRD report", "goal.md#AC-6")
-	a.Log.Event("upstream", "PR opened", map[string]any{"repo": upRepo, "number": pr.Number, "url": pr.URL})
+		"single squash-by-default PR carrying specs+design+e2e+PRD report", "docs/goal.md#AC-6")
+	a.Log.Event("upstream", "PR opened", map[string]any{"repo": redactCreds(upURL), "number": pr.Number, "url": pr.URL})
 	return pr, nil
 }
 
-func envOr(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
+// openRealUpstreamPR opens a PR on a real remote using the gh CLI (GitHub). The graduate branch is
+// already pushed to the upstream remote; we run `gh pr create -R <owner/repo>`. Returns a clear
+// error if gh is missing or unauthenticated — never a silent failure on the production path.
+func (a *App) openRealUpstreamPR(wd, upURL, base, head, title, body string) (*forge.PullRequest, error) {
+	if _, err := exec.LookPath("gh"); err != nil {
+		return nil, fmt.Errorf("gh CLI not found — install it and `gh auth login` to open the upstream PR (branch %q is already pushed to %s)", head, redactCreds(upURL))
 	}
-	return def
+	slug := githubSlug(upURL)
+	if slug == "" {
+		return nil, fmt.Errorf("could not derive owner/repo from upstream URL %s (only github.com is supported for the real-remote path today)", redactCreds(upURL))
+	}
+	bodyFile := filepath.Join(wd, ".sandforge-pr-body.md")
+	if err := os.WriteFile(bodyFile, []byte(body), 0o644); err != nil {
+		return nil, err
+	}
+	// Run gh from the cloned repo dir — `gh pr create` expects a git context even with -R.
+	ghCmd := exec.Command("gh", "pr", "create", "-R", slug,
+		"--base", base, "--head", head, "--title", title, "--body-file", bodyFile)
+	ghCmd.Dir = wd
+	ghCmd.Env = os.Environ()
+	outB, err := ghCmd.CombinedOutput()
+	out := string(outB)
+	if err != nil {
+		return nil, fmt.Errorf("gh pr create: %w\n%s", err, out)
+	}
+	url := strings.TrimSpace(lastLine(out))
+	return &forge.PullRequest{Number: prNumberFromURL(url), URL: url, Title: title, State: "open"}, nil
+}
+
+// prNumberFromURL extracts the PR number from a github PR URL (…/pull/<n>); 0 if not found.
+func prNumberFromURL(u string) int {
+	const marker = "/pull/"
+	i := strings.LastIndex(u, marker)
+	if i < 0 {
+		return 0
+	}
+	n := 0
+	for _, r := range u[i+len(marker):] {
+		if r < '0' || r > '9' {
+			break
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n
+}
+
+// githubSlug extracts "owner/repo" from a github URL (https or ssh), stripping creds and .git.
+func githubSlug(u string) string {
+	u = credInURL.ReplaceAllString(u, "://")
+	u = strings.TrimSuffix(u, ".git")
+	for _, marker := range []string{"github.com/", "github.com:"} {
+		if i := strings.Index(u, marker); i >= 0 {
+			return strings.Trim(u[i+len(marker):], "/")
+		}
+	}
+	return ""
+}
+
+// upstreamDefaultBranch resolves the upstream remote's default branch (main/master/trunk/…) in the
+// clone at wd. Falls back to "main" if it can't be determined — but tries to be right so wiring an
+// upstream whose default isn't "main" doesn't fail graduate with a confusing rebase error.
+func (a *App) upstreamDefaultBranch(wd string) string {
+	// `git remote set-head upstream -a` writes refs/remotes/upstream/HEAD; then read it.
+	runGit(wd, "remote", "set-head", "upstream", "-a")
+	if out, err := runGit(wd, "symbolic-ref", "refs/remotes/upstream/HEAD"); err == nil {
+		ref := strings.TrimSpace(out) // refs/remotes/upstream/<branch> (<branch> may contain slashes)
+		const prefix = "refs/remotes/upstream/"
+		if b := strings.TrimPrefix(ref, prefix); b != ref && b != "" {
+			return b
+		}
+	}
+	return "main"
+}
+
+// freeTCPPort asks the OS for an unused TCP port on the loopback interface and returns it as a
+// string. There is an inherent race (the port could be taken before compose binds it), but the
+// window is tiny and far safer than a hardcoded port that clashes with the developer's other
+// services — the exact failure that broke graduate on a busy Docker host.
+func freeTCPPort() (string, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	defer l.Close()
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		return "", err
+	}
+	return port, nil
 }

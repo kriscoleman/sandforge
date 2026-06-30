@@ -3,18 +3,23 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
-	"sandforge/internal/compose"
-	"sandforge/internal/config"
-	"sandforge/internal/forge"
-	"sandforge/internal/logx"
+	sandforge "github.com/jpoley/sandforge"
+	"github.com/jpoley/sandforge/internal/compose"
+	"github.com/jpoley/sandforge/internal/config"
+	"github.com/jpoley/sandforge/internal/forge"
+	"github.com/jpoley/sandforge/internal/logx"
 )
 
 // App holds resolved config + dependencies for a single CLI invocation.
@@ -30,7 +35,18 @@ type App struct {
 func New(quiet bool) (*App, error) {
 	root, err := findRepoRoot()
 	if err != nil {
-		return nil, err
+		// No source tree on disk (the common case: a user ran the installed binary anywhere).
+		// Materialize the embedded deploy assets and use them as the root — this is what makes
+		// the binary standalone: users need the binary, not this repo.
+		home, herr := os.UserHomeDir()
+		if herr != nil {
+			return nil, fmt.Errorf("locate home dir for embedded assets: %w", herr)
+		}
+		mat, merr := sandforge.Materialize(filepath.Join(home, ".sandforge"))
+		if merr != nil {
+			return nil, fmt.Errorf("could not use embedded assets (%w); also no source repo found (%v)", merr, err)
+		}
+		root = mat
 	}
 	cfg, err := config.Load(root)
 	if err != nil {
@@ -38,13 +54,21 @@ func New(quiet bool) (*App, error) {
 	}
 	cfg.RepoRoot = root
 	a := &App{
-		Cfg:         cfg,
-		Log:         logx.New(root, quiet),
+		Cfg: cfg,
+		// Logs go under the per-instance state dir (~/.sandforge/<project>), NOT the repo root or
+		// the content-addressed materialized assets dir: keeps generated logs (which can embed
+		// local tokens in clone URLs) out of version control and out of the immutable asset cache.
+		Log:         logx.New(cfg.StateDir, quiet),
 		ComposeFile: filepath.Join(root, "deploy", "control-plane", "control-plane.compose.yml"),
 	}
 	if cr, err := forge.LoadCredentials(cfg.StateDir); err == nil {
 		a.Creds = cr
 		a.Client = forge.NewClient(cr.URL, cr.Token)
+	}
+	// Reuse the gid detected at init so non-init compose commands (down/status/logs) can supply the
+	// REQUIRED ${SANDFORGE_DOCKER_GID} without re-probing.
+	if gid := forge.LoadDockerGID(cfg.StateDir); gid != "" {
+		cfg.DockerGID = gid
 	}
 	return a, nil
 }
@@ -71,17 +95,38 @@ func findRepoRoot() (string, error) {
 
 var hex40 = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
 
+// credInURL matches the userinfo (user:token@) of a URL so it can be redacted before logging —
+// authed clone URLs embed the Forgejo token and must never reach a log file.
+var credInURL = regexp.MustCompile(`://[^/@\s]+@`)
+
+func redactCreds(s string) string { return credInURL.ReplaceAllString(s, "://***@") }
+
 // ----- init / bootstrap (design §14) -------------------------------------------------------
 
-// Init brings up the control-plane stack and seeds it, idempotently/resumably.
+// Init brings up the control-plane stack and seeds it, idempotently and resumably (re-runnable).
 func (a *App) Init() error {
 	if err := compose.MustDocker(); err != nil {
 		return err
 	}
-	env := a.Cfg.ComposeEnv()
 	if err := os.MkdirAll(filepath.Join(a.Cfg.StateDir, "runner"), 0o700); err != nil {
 		return err
 	}
+
+	// Detect the docker-socket gid FIRST — before any compose call — so the compose file can hard-
+	// REQUIRE it (${SANDFORGE_DOCKER_GID:?}) and never silently guess 1001. Persist it so later
+	// commands (down/status/logs) supply the same value without re-probing.
+	a.Log.Step("init: detecting docker socket gid (in-container probe)")
+	gid, err := config.DetectDockerGID(a.Cfg.Images.Runner, a.Cfg.DockerSocket)
+	if err != nil {
+		return fmt.Errorf("init: %w\n  the act_runner needs group access to the docker socket; without "+
+			"the correct gid it crash-loops on 'permission denied'. fix docker access and retry", err)
+	}
+	a.Cfg.DockerGID = gid
+	if err := forge.SaveDockerGID(a.Cfg.StateDir, gid); err != nil {
+		return err
+	}
+	a.Log.Event("docker", "socket gid detected", map[string]any{"gid": gid, "socket": a.Cfg.DockerSocketOrDefault()})
+	env := a.Cfg.ComposeEnv()
 
 	a.Log.Step("init: ensuring CI job image %s", a.Cfg.Images.CI)
 	if err := a.ensureCIImage(); err != nil {
@@ -90,6 +135,11 @@ func (a *App) Init() error {
 
 	a.Log.Step("init: bringing up control plane (postgres + forgejo + lb)")
 	if out, err := compose.Compose(env, a.ComposeFile, "up", "-d", "--wait", "postgres", "forgejo", "lb"); err != nil {
+		if strings.Contains(out, "already allocated") || strings.Contains(out, "address already in use") {
+			return fmt.Errorf("compose up control plane: the forge port %d is already in use by another process.\n"+
+				"  free it, or set SANDFORGE_HTTP_PORT to a different port, then retry.\n%s\n%w",
+				a.Cfg.HTTPPort, out, err)
+		}
 		return fmt.Errorf("compose up control plane: %w\n%s", err, out)
 	}
 
@@ -114,7 +164,7 @@ func (a *App) Init() error {
 		return err
 	}
 
-	a.Log.Step("init: starting warm runner")
+	a.Log.Step("init: starting warm runner (docker gid=%s)", a.Cfg.DockerGID)
 	if out, err := compose.Compose(env, a.ComposeFile, "up", "-d", "act_runner"); err != nil {
 		return fmt.Errorf("compose up runner: %w\n%s", err, out)
 	}
@@ -122,7 +172,16 @@ func (a *App) Init() error {
 		return err
 	}
 
-	a.Log.Decision("D-INIT", "Control plane up and runner online", "bootstrap completed idempotently", "design.md#14")
+	// Warm the runner so the FIRST real user push is fast (docs/goal.md AC-1/AC-2). The one-time cost of
+	// a cold loop is fetching the `actions/checkout` action (~10-12s) and the initial job-container
+	// create — both excluded from the loop-time contract ("startup is a one-time, excluded cost").
+	// Best-effort: a warmup hiccup must not fail init.
+	a.Log.Step("init: warming the runner (priming the actions cache; one-time, excluded from loop time)")
+	if err := a.warmupRunner(); err != nil {
+		a.Log.Event("warmup", "skipped", map[string]any{"reason": err.Error()})
+	}
+
+	a.Log.Decision("D-INIT", "Control plane up and runner online", "bootstrap completed idempotently", "docs/design.md#14")
 	a.Log.Infof("\n  Sandforge is up.\n    forge:  %s\n    login:  %s / %s\n    token:  %s…\n",
 		a.Cfg.CloneURL(), a.Creds.User, a.Creds.Password, safePrefix(a.Creds.Token))
 	return nil
@@ -135,13 +194,70 @@ func safePrefix(s string) string {
 	return s
 }
 
+// ensureCIImage builds the warm CI job image if it's missing OR stale. Staleness matters on
+// UPGRADE: a user with an old `sandforge/ci:...` tag (e.g. built before the arm64 toolchain fix)
+// must not keep running it. We stamp the image with a hash of its build context and rebuild when
+// the embedded Dockerfile changes — a plain "tag exists → skip" would ship the fix to nobody.
 func (a *App) ensureCIImage() error {
-	if compose.ImagePresent(a.Cfg.Images.CI) {
-		return nil
-	}
-	a.Log.Infof("  building %s (one-time) …", a.Cfg.Images.CI)
 	ctx := filepath.Join(a.Cfg.RepoRoot, "deploy", "ci-image")
-	return compose.RunStream(os.Environ(), "docker", "build", "-t", a.Cfg.Images.CI, ctx)
+	want := ciContextHash(ctx)
+	if compose.ImagePresent(a.Cfg.Images.CI) {
+		if want == "" || a.ciImageLabel() == want {
+			return nil
+		}
+		a.Log.Infof("  CI image is stale (build context changed) — rebuilding %s", a.Cfg.Images.CI)
+	} else {
+		a.Log.Infof("  building %s (one-time) …", a.Cfg.Images.CI)
+	}
+	args := []string{"build", "-t", a.Cfg.Images.CI}
+	if want != "" {
+		args = append(args, "--label", "sandforge.ci.hash="+want)
+	}
+	args = append(args, ctx)
+	return compose.RunStream(os.Environ(), "docker", args...)
+}
+
+// ciImageLabel reads the staleness hash baked into the current CI image (empty if absent).
+func (a *App) ciImageLabel() string {
+	out, err := compose.Run(os.Environ(), "docker", "inspect", "--format",
+		`{{index .Config.Labels "sandforge.ci.hash"}}`, a.Cfg.Images.CI)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// ciContextHash is a stable digest of every file in the CI image build context, so any change to
+// the Dockerfile (or a helper it copies) yields a new hash and forces a rebuild. Empty on error
+// (callers then fall back to a presence check rather than rebuilding on every init).
+func ciContextHash(ctxDir string) string {
+	var files []string
+	if err := filepath.WalkDir(ctxDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			files = append(files, p)
+		}
+		return nil
+	}); err != nil {
+		return ""
+	}
+	sort.Strings(files)
+	h := sha256.New()
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return ""
+		}
+		rel, _ := filepath.Rel(ctxDir, f)
+		// Length-delimit each file's bytes so the encoding is unambiguous — otherwise different
+		// file sets/contents could hash to the same byte stream and a changed Dockerfile would be
+		// wrongly treated as "not stale". (Same framing as assetsHash.)
+		fmt.Fprintf(h, "%s\x00%d\x00", rel, len(b))
+		h.Write(b)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 func (a *App) ensureAdmin(env []string) error {
@@ -229,17 +345,162 @@ func (a *App) ensureRunner(env []string) error {
 	return nil
 }
 
+// waitRunnerOnline blocks until the act_runner daemon is genuinely connected to Forgejo, or fails
+// LOUD. Readiness is the positive daemon signal in the container's own logs; failure is detected
+// fast (a crash-looping container) and reported with the real underlying error — never the old
+// silent "did not come online" with no cause.
+// runnerContainerID resolves the act_runner container's real ID via compose, so we don't assume
+// the `<project>-act_runner-1` naming (Compose normalizes project names, lowercasing/stripping
+// punctuation). Falls back to the conventional name if compose can't answer.
+func (a *App) runnerContainerID(env []string) string {
+	out, err := compose.Compose(env, a.ComposeFile, "ps", "-q", "act_runner")
+	if id := strings.TrimSpace(out); err == nil && id != "" {
+		return strings.Split(id, "\n")[0] // first line = the (single) runner container id
+	}
+	return a.Cfg.Project + "-act_runner-1"
+}
+
 func (a *App) waitRunnerOnline(env []string, timeout time.Duration) error {
+	container := a.runnerContainerID(env)
 	deadline := time.Now().Add(timeout)
+	// Positive signals forgejo-runner emits once the daemon has connected to the Forgejo instance.
+	online := []string{"declared successfully", "poller", "Successfully pinged the Forgejo instance server", "is online"}
 	for time.Now().Before(deadline) {
-		out, _ := compose.Compose(env, a.ComposeFile, "logs", "--no-color", "--tail", "40", "act_runner")
-		if strings.Contains(out, "declared successfully") || strings.Contains(out, "Runner registered successfully") {
-			a.Log.Event("runner", "online", nil)
+		// Fail fast on a crash-loop: a restarting container will never come online, and the real
+		// cause (e.g. socket permission denied) is in its logs — surface it instead of waiting out
+		// the whole timeout with a generic message.
+		if rc, restarting := a.containerRestartState(container); restarting || rc >= 3 {
+			return a.runnerFailure(env, container, fmt.Sprintf(
+				"act_runner is crash-looping (restarting=%v, restartCount=%d) — it is not staying up", restarting, rc))
+		}
+		out, _ := compose.Compose(env, a.ComposeFile, "logs", "--no-color", "--tail", "60", "act_runner")
+		// Require the container to be Up AND the MOST RECENT online signal to come after the most
+		// recent fatal ping error — so a stale early error (or a stale earlier "online" before a
+		// later crash) in the tail can't produce a false verdict either way.
+		if a.containerUp(container) && runnerLogReady(out, online) {
+			a.Log.Event("runner", "online", map[string]any{"gid": a.Cfg.DockerGID})
 			return nil
 		}
 		time.Sleep(1 * time.Second)
 	}
-	return fmt.Errorf("runner did not come online within %s", timeout)
+	return a.runnerFailure(env, container, fmt.Sprintf("runner did not come online within %s", timeout))
+}
+
+func containsAny(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// runnerLogReady reports whether the runner is connected: a positive online signal exists in the
+// logs AND its most-recent occurrence is later than the most-recent fatal "cannot ping the docker
+// daemon" line. Comparing positions (not mere presence) means a stale early error — or a stale
+// earlier "online" before a later crash — in the tailed window can't flip the verdict either way.
+func runnerLogReady(logs string, online []string) bool {
+	lastErr := strings.LastIndex(logs, "cannot ping the docker daemon")
+	lastOK := -1
+	for _, sig := range online {
+		if i := strings.LastIndex(logs, sig); i > lastOK {
+			lastOK = i
+		}
+	}
+	return lastOK >= 0 && lastOK > lastErr
+}
+
+// runnerFailure builds a rich, actionable error: the symptom + the GID we injected + the last log
+// lines from the runner container (where the real cause — e.g. socket permission denied — lives).
+func (a *App) runnerFailure(env []string, container, symptom string) error {
+	logs, _ := compose.Compose(env, a.ComposeFile, "logs", "--no-color", "--tail", "15", "act_runner")
+	logs = strings.TrimSpace(logs)
+	if logs == "" {
+		logs = "(no logs captured from " + container + ")"
+	}
+	return fmt.Errorf("%s\n  injected docker socket gid: %s (socket %s)\n  --- last act_runner logs ---\n%s\n  --- end logs ---\n  hint: 'permission denied ... docker.sock' means the gid is wrong for this host",
+		symptom, a.Cfg.DockerGID, a.Cfg.DockerSocketOrDefault(), indent(logs, "    "))
+}
+
+func indent(s, pad string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = pad + l
+	}
+	return strings.Join(lines, "\n")
+}
+
+// containerRestartState returns the container's RestartCount and whether it is currently Restarting.
+func (a *App) containerRestartState(container string) (int, bool) {
+	out, err := compose.Run(os.Environ(), "docker", "inspect", "--format",
+		"{{.RestartCount}} {{.State.Restarting}}", container)
+	if err != nil {
+		return 0, false
+	}
+	var rc int
+	var restarting bool
+	fmt.Sscanf(strings.TrimSpace(out), "%d %t", &rc, &restarting)
+	return rc, restarting
+}
+
+// containerUp reports whether the container's State.Running is true.
+func (a *App) containerUp(container string) bool {
+	out, err := compose.Run(os.Environ(), "docker", "inspect", "--format", "{{.State.Running}}", container)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(out) == "true"
+}
+
+// warmupRunner pushes a tiny throwaway workflow that uses actions/checkout, so the action is
+// fetched+cached and the first job container is created once — making the first *real* user loop
+// warm. The repo is deleted afterwards. Best-effort and bounded; never fatal to init.
+func (a *App) warmupRunner() error {
+	if a.Client == nil {
+		return fmt.Errorf("no forge client")
+	}
+	const name = "_sandforge_warmup"
+	if _, err := a.Client.CreateRepo(name, "main", true); err != nil {
+		return fmt.Errorf("create warmup repo: %w", err)
+	}
+	defer func() { _ = a.Client.DeleteRepo(a.Cfg.Admin.Org, name) }()
+
+	tmp, err := os.MkdirTemp("", "sf-warmup-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	url := a.authedRepoURL(name)
+	if out, err := runGit(tmp, "clone", url, "r"); err != nil {
+		return fmt.Errorf("clone warmup: %w\n%s", err, out)
+	}
+	wd := filepath.Join(tmp, "r")
+	wf := filepath.Join(wd, ".github", "workflows", "warmup.yml")
+	if err := os.MkdirAll(filepath.Dir(wf), 0o755); err != nil {
+		return err
+	}
+	content := "name: warmup\non: [push]\njobs:\n  warm:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo warm\n"
+	if err := os.WriteFile(wf, []byte(content), 0o644); err != nil {
+		return err
+	}
+	runGit(wd, "add", "-A")
+	if out, err := runGit(wd, "commit", "-m", "warmup"); err != nil {
+		return fmt.Errorf("commit warmup: %w\n%s", err, out)
+	}
+	shaOut, err := runGit(wd, "rev-parse", "HEAD")
+	head := strings.TrimSpace(shaOut)
+	if err != nil || head == "" {
+		// An empty head would wildcard-match an arbitrary run in WaitRunComplete — the false-match
+		// class fixed elsewhere. Warmup is best-effort, so bail loudly instead of waiting on a bogus SHA.
+		return fmt.Errorf("warmup: resolve HEAD: %v\n%s", err, shaOut)
+	}
+	if out, err := runGit(wd, "push", "origin", "HEAD:main"); err != nil {
+		return fmt.Errorf("push warmup: %w\n%s", err, out)
+	}
+	// Wait for the warmup run to finish (pass or fail — we only care that the cache is primed).
+	ok, elapsed, status, _ := a.Client.WaitRunComplete(a.Cfg.Admin.Org, name, head, 90*time.Second)
+	a.Log.Event("warmup", "done", map[string]any{"green": ok, "status": status, "elapsed_s": elapsed.Seconds()})
+	return nil
 }
 
 func lastLine(s string) string {
@@ -307,7 +568,7 @@ func (a *App) Reset() error {
 	if err := os.RemoveAll(a.Cfg.StateDir); err != nil {
 		return err
 	}
-	a.Log.Decision("D-RESET", "Wiped instance state + rotated credentials", "user-requested reset", "design.md#12")
+	a.Log.Decision("D-RESET", "Wiped instance state + rotated credentials", "user-requested reset", "docs/design.md#12")
 	return nil
 }
 
@@ -363,5 +624,8 @@ func runGit(dir string, args ...string) (string, error) {
 		"GIT_COMMITTER_NAME=sandforge", "GIT_COMMITTER_EMAIL=agent@sandforge.local",
 	)
 	out, err := cmd.CombinedOutput()
-	return string(out), err
+	// Redact credentials from git's output before it can reach an error message or a log: git
+	// echoes the authed clone URL (http://user:token@…) on clone/push failures. redactCreds only
+	// rewrites "://user@" — never a SHA/ref/path — so it's safe for the callers that parse output.
+	return redactCreds(string(out)), err
 }

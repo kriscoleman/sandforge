@@ -1,5 +1,5 @@
 // Package config holds Sandforge's embedded defaults and the optional sandforge.yaml overrides.
-// Principle (goal.md): one command, zero required tinkering — every value has a sensible default;
+// Principle (docs/goal.md): one command, zero required tinkering — every value has a sensible default;
 // config is optional and most users never touch it.
 package config
 
@@ -16,9 +16,9 @@ import (
 // Config is the full, resolved Sandforge configuration. Defaults() fills every field; an optional
 // sandforge.yaml and SANDFORGE_* env vars override.
 type Config struct {
-	Project   string `yaml:"project"`   // compose project name / instance id
-	HTTPPort  int    `yaml:"http_port"` // fixed loopback port for the forge (design §9)
-	Network   string `yaml:"network"`   // docker network name (job containers attach here)
+	Project  string `yaml:"project"`   // compose project name / instance id
+	HTTPPort int    `yaml:"http_port"` // fixed loopback port for the forge (design §9)
+	Network  string `yaml:"network"`   // docker network name (job containers attach here)
 
 	Admin struct {
 		User     string `yaml:"user"`
@@ -40,10 +40,19 @@ type Config struct {
 	Ephemeral bool `yaml:"ephemeral"` // anonymous volumes, nuked on down (design §10)
 
 	// Derived / runtime (not usually in yaml):
-	DockerGID    string `yaml:"docker_gid"`     // gid of /var/run/docker.sock (detected)
+	DockerGID    string `yaml:"docker_gid"`    // gid of the docker socket as a container sees it (detected)
+	DockerSocket string `yaml:"docker_socket"` // host path to the docker socket (default /var/run/docker.sock)
 	RunnerVer    string `yaml:"-"`
 	StateDir     string `yaml:"-"` // ~/.sandforge/<project>
 	RepoRoot     string `yaml:"-"` // sandforge source root (for embedded deploy assets)
+}
+
+// DockerSocketOrDefault returns the configured docker socket path or the conventional default.
+func (c *Config) DockerSocketOrDefault() string {
+	if c.DockerSocket != "" {
+		return c.DockerSocket
+	}
+	return "/var/run/docker.sock"
 }
 
 // CILabel is the act_runner label mapping ubuntu-latest -> our CI image.
@@ -105,23 +114,110 @@ func Load(repoRoot string) (*Config, error) {
 	if os.Getenv("SANDFORGE_EPHEMERAL") == "1" {
 		c.Ephemeral = true
 	}
+	if v := os.Getenv("SANDFORGE_DOCKER_SOCKET"); v != "" {
+		c.DockerSocket = v
+	}
+	if c.DockerSocket == "" {
+		c.DockerSocket = detectDockerSocket()
+	}
 	// network defaults off project name if customized
 	if c.Network == "sandforge-net" && c.Project != "sandforge" {
 		c.Network = c.Project + "-net"
 	}
-	c.DockerGID = detectDockerGID()
+	// DockerGID is detected lazily (DetectDockerGID) right before the runner starts — it requires
+	// docker and the only correct vantage point is INSIDE a container, so it cannot be a cheap
+	// host stat at config-load time. Left empty here on purpose.
 	home, _ := os.UserHomeDir()
 	c.StateDir = filepath.Join(home, ".sandforge", c.Project)
 	return c, nil
 }
 
-// detectDockerGID returns the group id owning /var/run/docker.sock (host-specific; design §5.1).
-func detectDockerGID() string {
-	out, err := exec.Command("stat", "-c", "%g", "/var/run/docker.sock").Output()
-	if err != nil {
-		return "1001"
+// detectDockerSocket finds the host docker socket without assuming the default path, so rootless
+// Docker (socket under $XDG_RUNTIME_DIR) and custom DOCKER_HOST setups work without manual config.
+// Order: $DOCKER_HOST (unix:// only) → /var/run/docker.sock if present → $XDG_RUNTIME_DIR/docker.sock
+// → conventional default (so behavior is unchanged on a standard host).
+func detectDockerSocket() string {
+	if dh := os.Getenv("DOCKER_HOST"); strings.HasPrefix(dh, "unix://") {
+		return strings.TrimPrefix(dh, "unix://")
 	}
-	return strings.TrimSpace(string(out))
+	const def = "/var/run/docker.sock"
+	if _, err := os.Stat(def); err == nil {
+		return def
+	}
+	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
+		if p := filepath.Join(xdg, "docker.sock"); fileExists(p) {
+			return p
+		}
+	}
+	return def
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// DetectDockerGID returns the gid that owns the docker socket *as a container sees it* — the only
+// vantage point that matters, because the runner accesses the bind-mounted socket from inside a
+// container, not from the host.
+//
+// Why not host `stat`: (1) the host symlink/path GID is meaningless to the container; Docker
+// Desktop (macOS/Windows) proxies the socket so it appears as gid 0 in-container while the host
+// path is something else entirely. (2) macOS `stat` has no `-c` flag (that is GNU/Linux syntax),
+// so the old host probe silently errored and fell back to a hardcoded 1001 — the exact silent
+// default that caused the runner to crash-loop on "permission denied".
+//
+// It probes with the runner image itself (already needed, so no extra pull) via `--entrypoint
+// stat`. On any failure it returns a LOUD error rather than guessing a default.
+func DetectDockerGID(runnerImage, socketPath string) (string, error) {
+	if socketPath == "" {
+		socketPath = "/var/run/docker.sock"
+	}
+	// Validate the host path BEFORE bind-mounting it: a missing or non-socket path would otherwise
+	// get mounted as a directory and yield a misleading gid. Fail loud with the remedy instead.
+	fi, err := os.Stat(socketPath)
+	if err != nil {
+		return "", fmt.Errorf("docker socket %q not found: %w (set SANDFORGE_DOCKER_SOCKET to the right path)", socketPath, err)
+	}
+	if fi.Mode()&os.ModeSocket == 0 {
+		return "", fmt.Errorf("docker socket %q is not a unix socket (mode %s) — set SANDFORGE_DOCKER_SOCKET", socketPath, fi.Mode())
+	}
+	cmd := exec.Command("docker", "run", "--rm",
+		"-v", socketPath+":/var/run/docker.sock",
+		"--entrypoint", "stat", runnerImage,
+		"-c", "%g", "/var/run/docker.sock")
+	var buf strings.Builder
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("detect docker socket gid (in-container probe with %s failed): %w\n%s",
+			runnerImage, err, strings.TrimSpace(buf.String()))
+	}
+	// stat prints the gid on its own line; tolerate any leading image-pull chatter.
+	gid := ""
+	for _, ln := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		ln = strings.TrimSpace(ln)
+		if isAllDigits(ln) {
+			gid = ln
+		}
+	}
+	if gid == "" {
+		return "", fmt.Errorf("detect docker socket gid: no numeric gid in probe output:\n%s",
+			strings.TrimSpace(buf.String()))
+	}
+	return gid, nil
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // ComposeEnv returns the environment passed to `docker compose` so the embedded compose file
@@ -132,7 +228,17 @@ func (c *Config) ComposeEnv() []string {
 	add("SANDFORGE_PROJECT", c.Project)
 	add("SANDFORGE_NETWORK", c.Network)
 	add("SANDFORGE_HTTP_PORT", fmt.Sprintf("%d", c.HTTPPort))
-	add("SANDFORGE_DOCKER_GID", c.DockerGID)
+	// The compose file REQUIRES this (${SANDFORGE_DOCKER_GID:?}) so a direct `docker compose` with
+	// no value fails loud instead of guessing. init detects + persists the REAL gid before any
+	// compose call, so the runner always gets the right one. For non-runner commands (down/status/
+	// logs) on an instance with no persisted gid, supply "0" purely to satisfy interpolation of a
+	// service we aren't even starting — it never reaches a running runner.
+	gid := c.DockerGID
+	if gid == "" {
+		gid = "0"
+	}
+	add("SANDFORGE_DOCKER_GID", gid)
+	add("SANDFORGE_DOCKER_SOCKET", c.DockerSocketOrDefault())
 	add("SANDFORGE_RUNNER_DIR", filepath.Join(c.StateDir, "runner"))
 	add("SANDFORGE_RUNNER_VERSION", c.RunnerVer)
 	add("SANDFORGE_FORGEJO_IMAGE", c.Images.Forgejo)

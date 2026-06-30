@@ -11,6 +11,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Backend build + unit (vendored, hermetic)
+        # CGO disabled: the backend is pure Go (pgx is cgo-free), so we skip the C toolchain
+        # entirely — faster, fully hermetic, and immune to any host/image gcc-arch mismatch.
+        env:
+          CGO_ENABLED: "0"
         run: |
           cd backend
           go build ./...

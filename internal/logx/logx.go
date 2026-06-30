@@ -12,12 +12,12 @@ import (
 )
 
 // Logger writes events as JSONL to .logs/events/<date>.jsonl and mirrors a concise line to
-// the console. Decisions go to .logs/decisions/<date>.jsonl (loop.md Prompt 8).
+// the console. Decisions go to .logs/decisions/<date>.jsonl (docs/loop.md Prompt 8).
 type Logger struct {
-	mu       sync.Mutex
-	root     string // repo root containing .logs/
-	quiet    bool
-	console  *os.File
+	mu      sync.Mutex
+	root    string // the directory under which .logs/ is written (the instance state dir)
+	quiet   bool
+	console *os.File
 }
 
 // New returns a Logger rooted at the given directory (where .logs/ lives).

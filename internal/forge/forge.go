@@ -28,7 +28,10 @@ func NewClient(base, token string) *Client {
 func (c *Client) do(method, path string, body any) (*http.Response, error) {
 	var r io.Reader
 	if body != nil {
-		b, _ := json.Marshal(body)
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, fmt.Errorf("marshal request body: %w", err)
+		}
 		r = bytes.NewReader(b)
 	}
 	req, err := http.NewRequest(method, c.Base+path, r)
@@ -82,13 +85,29 @@ func (c *Client) CreateRepo(name, defaultBranch string, autoInit bool) (*Repo, e
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode == 201 {
 		var r Repo
-		json.Unmarshal(b, &r)
+		if err := json.Unmarshal(b, &r); err != nil {
+			return nil, fmt.Errorf("create repo %s: decode response: %w", name, err)
+		}
 		return &r, nil
 	}
 	if resp.StatusCode == 409 {
 		return c.GetRepo(c.authUser(), name)
 	}
 	return nil, fmt.Errorf("create repo %s: %d %s", name, resp.StatusCode, string(b))
+}
+
+// DeleteRepo removes a repo under the given owner (idempotent: a 404 is treated as success).
+func (c *Client) DeleteRepo(owner, name string) error {
+	resp, err := c.do("DELETE", "/api/v1/repos/"+owner+"/"+name, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 204 || resp.StatusCode == 404 {
+		return nil
+	}
+	b, _ := io.ReadAll(resp.Body)
+	return fmt.Errorf("delete repo %s/%s: %d %s", owner, name, resp.StatusCode, string(b))
 }
 
 // GetRepoOK reports whether the token authenticates (GET /api/v1/user == 200).
@@ -124,7 +143,9 @@ func (c *Client) GetRepo(owner, name string) (*Repo, error) {
 		return nil, fmt.Errorf("get repo: %d", resp.StatusCode)
 	}
 	var r Repo
-	json.NewDecoder(resp.Body).Decode(&r)
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return nil, fmt.Errorf("get repo %s/%s: decode response: %w", owner, name, err)
+	}
 	return &r, nil
 }
 
@@ -167,11 +188,18 @@ func (c *Client) WaitRunComplete(owner, repo, headSHA string, timeout time.Durat
 		tasks, e := c.Tasks(owner, repo)
 		if e == nil {
 			for _, t := range tasks {
+				// A task with an empty head_sha (queued/unassigned) must NOT match — otherwise
+				// HasPrefix(x, "") is always true and we'd report another run's status as ours.
+				if t.HeadSHA == "" {
+					continue
+				}
 				if headSHA == "" || strings.HasPrefix(t.HeadSHA, headSHA) || strings.HasPrefix(headSHA, t.HeadSHA) {
 					if terminal[t.Status] {
 						return t.Status == "success", time.Since(start), t.Status, nil
 					}
-					break
+					// Non-terminal match: keep scanning in case a later task for the same SHA is
+					// already terminal; otherwise we poll again after the sleep.
+					continue
 				}
 			}
 		}
@@ -200,7 +228,9 @@ func (c *Client) CreatePR(owner, repo, head, base, title, body string) (*PullReq
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode == 201 {
 		var pr PullRequest
-		json.Unmarshal(b, &pr)
+		if err := json.Unmarshal(b, &pr); err != nil {
+			return nil, fmt.Errorf("create PR: decode response: %w", err)
+		}
 		return &pr, nil
 	}
 	return nil, fmt.Errorf("create PR: %d %s", resp.StatusCode, string(b))
@@ -246,4 +276,23 @@ func SaveCredentials(stateDir string, cr *Credentials) error {
 	}
 	b, _ := json.MarshalIndent(cr, "", "  ")
 	return os.WriteFile(filepath.Join(stateDir, "credentials"), b, 0o600)
+}
+
+// SaveDockerGID persists the detected docker-socket gid so non-init commands (down/status/logs)
+// can supply it to compose without re-probing — letting the compose file REQUIRE it
+// (${SANDFORGE_DOCKER_GID:?}) instead of guessing a default.
+func SaveDockerGID(stateDir, gid string) error {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(stateDir, "docker_gid"), []byte(gid), 0o600)
+}
+
+// LoadDockerGID reads the persisted docker-socket gid ("" if absent).
+func LoadDockerGID(stateDir string) string {
+	b, err := os.ReadFile(filepath.Join(stateDir, "docker_gid"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }

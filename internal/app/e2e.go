@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"sandforge/internal/compose"
-	"sandforge/internal/prd"
+	"github.com/jpoley/sandforge/internal/compose"
+	"github.com/jpoley/sandforge/internal/prd"
 )
 
 func truncate(s string, n int) string {
@@ -20,14 +20,14 @@ func truncate(s string, n int) string {
 
 // ACResult is the verdict for one acceptance criterion in the closed-loop run.
 type ACResult struct {
-	ID       string
-	Desc     string
-	Status   string // pass | FAIL | deferred
-	Detail   string
+	ID     string
+	Desc   string
+	Status string // pass | FAIL | deferred
+	Detail string
 }
 
 // E2E runs the entire closed loop from a clean instance and validates every checkable AC/SC
-// (goal.md). It is the "stand it up and use it from a single command" entrypoint.
+// (docs/goal.md). It is the "stand it up and use it from a single command" entrypoint.
 //
 // Flow: reset -> init -> seed local upstream -> import -> 3 concurrent agents (AC-4) ->
 // measure inner loop (AC-1/2) -> review handoff (AC-3) -> promote -> graduate (PRD validation,
@@ -43,8 +43,19 @@ func (a *App) E2E(playwright bool) (bool, error) {
 	// Plant a prod-credential canary in the CLI's OWN environment (simulating a developer with
 	// `gh`/cloud creds in their shell). AC-5 later proves it never reaches the runner or CI logs.
 	canary := fmt.Sprintf("SANDFORGE-PROD-CANARY-%d", t0.UnixNano())
-	os.Setenv("GITHUB_TOKEN", canary)
-	os.Setenv("SANDFORGE_PROD_SECRET", canary)
+	// Save+restore prior values so E2E (if ever invoked in-process, e.g. from a test) doesn't clobber
+	// a caller's real GITHUB_TOKEN/SANDFORGE_PROD_SECRET.
+	for _, k := range []string{"GITHUB_TOKEN", "SANDFORGE_PROD_SECRET"} {
+		prev, had := os.LookupEnv(k)
+		os.Setenv(k, canary)
+		defer func(k, prev string, had bool) {
+			if had {
+				os.Setenv(k, prev)
+			} else {
+				os.Unsetenv(k)
+			}
+		}(k, prev, had)
+	}
 
 	// 0. clean slate (idempotent / repeatable)
 	a.Log.Step("e2e: resetting instance %s for a clean run", a.Cfg.Project)
@@ -72,10 +83,15 @@ func (a *App) E2E(playwright bool) (bool, error) {
 		return false, fmt.Errorf("import: %w", err)
 	}
 	// record which forge repo is the upstream target for `upstream`
-	m, _ := a.loadMeta(name)
+	m, err := a.loadMeta(name)
+	if err != nil {
+		return false, fmt.Errorf("load meta after import: %w", err)
+	}
 	m.UpstreamRepo = upName
 	m.UpstreamURL = upURL
-	a.saveMeta(m)
+	if err := a.saveMeta(m); err != nil {
+		return false, fmt.Errorf("save meta: %w", err)
+	}
 
 	// 4. AC-4: three concurrent agents on isolated worktrees
 	a.Log.Step("e2e: AC-4 — 3 concurrent agents")
@@ -162,13 +178,14 @@ func (a *App) E2E(playwright bool) (bool, error) {
 
 	// 8. graduate: deploy-target spin + PRD validation (AC-7/AC-8, SC-*)
 	a.Log.Step("e2e: graduate (deploy-target + PRD validation)")
-	prdPath := filepath.Join(a.Cfg.RepoRoot, "prd.md")
-	var only []string
+	prdPath := a.resolvePRDPath()
+	var skip []string
 	if !playwright {
-		// skip the browser SCs if Playwright disabled
-		only = nil // verify.sh handles skip; we instead pass all and let SC-6/7 be excluded below
+		// --no-playwright: genuinely exclude the browser criteria (they are marked skipped in the
+		// report, not silently passed). They stay staging-main gates when Playwright IS enabled.
+		skip = []string{"SC-6", "SC-7"}
 	}
-	gr, gerr := a.Graduate(name, "main", prdPath, only)
+	gr, gerr := a.Graduate(name, "main", prdPath, nil, skip)
 	if gerr != nil {
 		add("AC-8", "Full e2e vs running deploy-target", "FAIL", gerr.Error())
 		add("AC-7", "PRD machine-checked", "FAIL", gerr.Error())
@@ -251,6 +268,21 @@ func (a *App) E2E(playwright bool) (bool, error) {
 	return ok, nil
 }
 
+// resolvePRDPath finds prd.md whether it lives in docs/ (current layout) or at the repo root
+// (legacy). Returns the first that exists; falls back to docs/prd.md so the error message points
+// at the canonical location.
+func (a *App) resolvePRDPath() string {
+	for _, p := range []string{
+		filepath.Join(a.Cfg.RepoRoot, "docs", "prd.md"),
+		filepath.Join(a.Cfg.RepoRoot, "prd.md"),
+	} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return filepath.Join(a.Cfg.RepoRoot, "docs", "prd.md")
+}
+
 func okfail(b bool) string {
 	if b {
 		return "pass"
@@ -264,7 +296,10 @@ func (a *App) seedUpstream(name, srcDir string) error {
 	if _, err := a.Client.CreateRepo(name, "main", false); err != nil {
 		return err
 	}
-	tmp, _ := os.MkdirTemp("", "sf-seed-")
+	tmp, err := os.MkdirTemp("", "sf-seed-")
+	if err != nil {
+		return err
+	}
 	defer os.RemoveAll(tmp)
 	// copy srcDir into a fresh git repo (exclude heavy build dirs)
 	if out, err := compose.Run(os.Environ(), "bash", "-c",
@@ -309,9 +344,10 @@ func (a *App) reviewHandoff(name, workBranch string) (time.Duration, int, error)
 // runner container env NOR any CI job log — proving the control plane does not forward the
 // developer's secrets into CI.
 func (a *App) scanIsolation(canary string) (string, bool) {
-	// 1. runner container environment (what's actually inside the container)
+	// 1. runner container environment (what's actually inside the container) — resolve the real
+	// container id via compose rather than assuming the <project>-act_runner-1 name.
 	env, _ := compose.Run(os.Environ(), "docker", "inspect", "--format",
-		"{{range .Config.Env}}{{println .}}{{end}}", a.Cfg.Project+"-act_runner-1")
+		"{{range .Config.Env}}{{println .}}{{end}}", a.runnerContainerID(a.Cfg.ComposeEnv()))
 	banned := []string{"GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "GITLAB_TOKEN", "NPM_TOKEN"}
 	for _, b := range banned {
 		for _, line := range strings.Split(env, "\n") {
