@@ -13,8 +13,13 @@ import (
 func setProcGroupKill(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		if cmd.Process != nil {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if cmd.Process == nil {
+			return nil
+		}
+		// ESRCH = the group already exited; that's success, not a failure. Returning it would
+		// replace the real deadline/cancellation outcome with a confusing "no such process" error.
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+			return err
 		}
 		return nil
 	}

@@ -26,9 +26,6 @@ import (
 //go:embed assets/deploy.tar.gz
 var assetsTarGz []byte
 
-// AssetsTarball returns the raw embedded gzipped tarball (used by tests).
-func AssetsTarball() []byte { return assetsTarGz }
-
 // assetsHash is the digest of the embedded tarball; it keys the materialized directory so a new
 // binary (changed compose file, workflow, etc.) re-materializes instead of reusing stale assets.
 func assetsHash() string {
