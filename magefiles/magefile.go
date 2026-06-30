@@ -116,6 +116,17 @@ func GenAssets() error {
 	defer out.Close()
 	gz := gzip.NewWriter(out)
 	tw := tar.NewWriter(gz)
+	// Defer closes (nil-guarded) so an early error return still flushes/closes the writers and
+	// releases fds; the explicit closes below capture errors on the success path, then nil the
+	// writers to avoid a double-close.
+	defer func() {
+		if tw != nil {
+			tw.Close()
+		}
+		if gz != nil {
+			gz.Close()
+		}
+	}()
 	for _, f := range files {
 		info, err := os.Stat(f)
 		if err != nil {
@@ -136,9 +147,11 @@ func GenAssets() error {
 	if err := tw.Close(); err != nil {
 		return err
 	}
+	tw = nil
 	if err := gz.Close(); err != nil {
 		return err
 	}
+	gz = nil
 	fmt.Printf("• genAssets: %d files -> %s\n", len(files), assetsTar)
 	return nil
 }

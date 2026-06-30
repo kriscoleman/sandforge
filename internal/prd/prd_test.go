@@ -57,7 +57,9 @@ func TestParse(t *testing.T) {
 func TestParseNoFrontmatter(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "x.md")
-	os.WriteFile(p, []byte("# no frontmatter here"), 0o644)
+	if err := os.WriteFile(p, []byte("# no frontmatter here"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Parse(p); err == nil {
 		t.Error("expected error for missing frontmatter")
 	}
@@ -76,7 +78,10 @@ func fakeVerify(t *testing.T, passList string) string {
 }
 
 func TestValidateGatesAndSkip(t *testing.T) {
-	p, _ := Parse(writePRD(t))
+	p, err := Parse(writePRD(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	// SC-1 passes, SC-2 fails (staging-main -> blocking), SC-3 skipped.
 	rn := &Runner{
 		VerifyScript: fakeVerify(t, "SC-1"),
@@ -106,7 +111,10 @@ func TestValidateGatesAndSkip(t *testing.T) {
 }
 
 func TestValidateAllPass(t *testing.T) {
-	p, _ := Parse(writePRD(t))
+	p, err := Parse(writePRD(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	rn := &Runner{VerifyScript: fakeVerify(t, "SC-1|SC-2|SC-3")}
 	rep := rn.Validate(p, nil)
 	if !rep.Passed() {
