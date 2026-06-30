@@ -20,10 +20,10 @@ func truncate(s string, n int) string {
 
 // ACResult is the verdict for one acceptance criterion in the closed-loop run.
 type ACResult struct {
-	ID       string
-	Desc     string
-	Status   string // pass | FAIL | deferred
-	Detail   string
+	ID     string
+	Desc   string
+	Status string // pass | FAIL | deferred
+	Detail string
 }
 
 // E2E runs the entire closed loop from a clean instance and validates every checkable AC/SC

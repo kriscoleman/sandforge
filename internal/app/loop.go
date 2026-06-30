@@ -16,8 +16,8 @@ import (
 
 // repoMeta records where an imported repo came from (for graduate rebase / upstream push).
 type repoMeta struct {
-	Name        string `json:"name"`
-	UpstreamURL string `json:"upstream_url"`  // git URL we rebase onto / push to at upstream
+	Name         string `json:"name"`
+	UpstreamURL  string `json:"upstream_url"`  // git URL we rebase onto / push to at upstream
 	UpstreamRepo string `json:"upstream_repo"` // forge repo name acting as upstream (local default)
 }
 
@@ -95,12 +95,12 @@ func (a *App) Import(upstreamURL, name string) error {
 
 // AgentResult captures one simulated agent's inner-loop measurement (AC-1/AC-4).
 type AgentResult struct {
-	Agent    string
-	Branch   string
-	HeadSHA  string
-	Green    bool
-	Elapsed  time.Duration
-	Status   string
+	Agent   string
+	Branch  string
+	HeadSHA string
+	Green   bool
+	Elapsed time.Duration
+	Status  string
 }
 
 // SimulateAgent acts as an AI agent: it creates a worktree-isolated branch work/<agent>/<slug>,

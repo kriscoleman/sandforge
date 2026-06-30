@@ -16,9 +16,9 @@ import (
 // Config is the full, resolved Sandforge configuration. Defaults() fills every field; an optional
 // sandforge.yaml and SANDFORGE_* env vars override.
 type Config struct {
-	Project   string `yaml:"project"`   // compose project name / instance id
-	HTTPPort  int    `yaml:"http_port"` // fixed loopback port for the forge (design §9)
-	Network   string `yaml:"network"`   // docker network name (job containers attach here)
+	Project  string `yaml:"project"`   // compose project name / instance id
+	HTTPPort int    `yaml:"http_port"` // fixed loopback port for the forge (design §9)
+	Network  string `yaml:"network"`   // docker network name (job containers attach here)
 
 	Admin struct {
 		User     string `yaml:"user"`
@@ -40,8 +40,8 @@ type Config struct {
 	Ephemeral bool `yaml:"ephemeral"` // anonymous volumes, nuked on down (design §10)
 
 	// Derived / runtime (not usually in yaml):
-	DockerGID    string `yaml:"docker_gid"`     // gid of the docker socket as a container sees it (detected)
-	DockerSocket string `yaml:"docker_socket"`  // host path to the docker socket (default /var/run/docker.sock)
+	DockerGID    string `yaml:"docker_gid"`    // gid of the docker socket as a container sees it (detected)
+	DockerSocket string `yaml:"docker_socket"` // host path to the docker socket (default /var/run/docker.sock)
 	RunnerVer    string `yaml:"-"`
 	StateDir     string `yaml:"-"` // ~/.sandforge/<project>
 	RepoRoot     string `yaml:"-"` // sandforge source root (for embedded deploy assets)
