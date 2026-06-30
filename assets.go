@@ -11,6 +11,7 @@ package sandforge
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	_ "embed"
@@ -43,16 +44,29 @@ func Materialize(baseDir string) (string, error) {
 	if len(assetsTarGz) == 0 {
 		return "", fmt.Errorf("embedded assets are empty — the binary was built without assets/deploy.tar.gz (run `mage genAssets`)")
 	}
-	dir := filepath.Join(baseDir, "assets", assetsHash())
+	hash := assetsHash()
+	parent := filepath.Join(baseDir, "assets")
+	dir := filepath.Join(parent, hash)
 	sentinel := filepath.Join(dir, ".materialized")
+	// Reuse only a COMPLETE extraction: sentinel present AND a load-bearing file still there (guards
+	// against a dir later half-deleted by a tmp reaper — we re-materialize rather than fail later).
 	if _, err := os.Stat(sentinel); err == nil {
-		return dir, nil
+		if _, err := os.Stat(filepath.Join(dir, "deploy", "tasks-app", "backend", "main.go")); err == nil {
+			return dir, nil
+		}
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return "", err
 	}
-	if err := extractTarGz(assetsTarGz, dir); err != nil {
-		return "", fmt.Errorf("extract embedded assets to %s: %w", dir, err)
+	// Extract into a unique temp dir, then atomically rename into place. Two concurrent first-runs
+	// no longer corrupt each other's extraction (the TOCTOU that RemoveAll-then-extract allowed).
+	tmp, err := os.MkdirTemp(parent, "."+hash+".tmp-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp) // no-op once renamed away
+	if err := extractTarGz(assetsTarGz, tmp); err != nil {
+		return "", fmt.Errorf("extract embedded assets: %w", err)
 	}
 	// Guard (no silent failure): the load-bearing pieces must have survived. The nested-module
 	// backend and the CI workflow are exactly what naive go:embed dropped.
@@ -62,19 +76,41 @@ func Materialize(baseDir string) (string, error) {
 		filepath.Join("deploy", "control-plane", "control-plane.compose.yml"),
 		filepath.Join("docs", "prd.md"),
 	} {
-		if _, err := os.Stat(filepath.Join(dir, must)); err != nil {
-			return "", fmt.Errorf("materialized assets are missing %s — the embedded tarball is incomplete", must)
+		if _, err := os.Stat(filepath.Join(tmp, must)); err != nil {
+			return "", fmt.Errorf("embedded tarball is incomplete (missing %s)", must)
 		}
 	}
-	if err := os.WriteFile(sentinel, []byte(assetsHash()), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, ".materialized"), []byte(hash), 0o644); err != nil {
 		return "", err
 	}
+	// Atomic publish. If another process won the race, its dir is valid — adopt it.
+	if err := os.Rename(tmp, dir); err != nil {
+		if _, statErr := os.Stat(sentinel); statErr == nil {
+			return dir, nil
+		}
+		return "", fmt.Errorf("publish materialized assets: %w", err)
+	}
+	pruneOldAssets(parent, hash)
 	return dir, nil
+}
+
+// pruneOldAssets removes stale materialized trees from previous binary versions (they are never
+// otherwise cleaned). Best-effort: failure to prune is not fatal.
+func pruneOldAssets(parent, keep string) {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != keep && !strings.HasPrefix(e.Name(), ".") {
+			os.RemoveAll(filepath.Join(parent, e.Name()))
+		}
+	}
 }
 
 // extractTarGz safely unpacks a gzipped tar into dir, rejecting path traversal.
 func extractTarGz(data []byte, dir string) error {
-	gz, err := gzip.NewReader(strings.NewReader(string(data)))
+	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return err
 	}

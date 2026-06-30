@@ -16,7 +16,7 @@ Sandforge is one self-contained binary. Pick whichever you prefer:
 
 ```bash
 # A) Go toolchain (Go 1.25+)
-go install sandforge/cmd/sandforge@latest      # drops `sandforge` in $(go env GOPATH)/bin
+go install github.com/jpoley/sandforge/cmd/sandforge@latest   # drops `sandforge` in $(go env GOPATH)/bin
 
 # B) Download a release binary, then put it on your PATH
 #    (macOS arm64/amd64, Linux arm64/amd64)
@@ -89,9 +89,11 @@ The warm CI job image bakes Go + Node so there is no per-run toolchain download.
 work/<agent>/<slug>   →   staging   →   main
 ```
 
-- `work/*` — agent playground, no protection; **build + unit** run here, fast.
-- `staging` — full **e2e** (+ PRD success-criteria) run here against an on-demand stack.
-- `main` — clean, protected; the branch `graduate` / `upstream` act on.
+- `work/*` — agent playground, no protection; your CI workflow (**build + unit**) runs on every push here, fast.
+- `staging` — the promotion target for green work branches (`sandforge` creates it on import).
+- `main` — clean, protected; the branch `graduate` / `upstream` act on. The full **e2e + PRD
+  success-criteria** validation runs at `graduate` (against an on-demand deploy-target stack), not
+  on a plain push.
 
 ---
 
@@ -155,8 +157,10 @@ sandforge graduate yourrepo main
 not a checkbox.
 
 ```bash
-sandforge upstream yourrepo          # the ONLY production-touching command:
-# pushes the graduated branch + opens the PR on your real upstream via gh/glab/tea.
+sandforge upstream yourrepo main     # the ONLY production-touching command. It runs `graduate`
+# first (rebase + e2e + PRD gates) and, only if all staging-main gates pass, opens ONE squash PR
+# on your real upstream — via the Forgejo API for the local-default upstream, or via `gh` for a
+# real GitHub remote (it reuses your existing `gh auth`).
 ```
 
 Your upstream production credentials are used **only** here — they are never injected into the CI
@@ -187,7 +191,7 @@ This is the headline self-test: `init → 3 concurrent agents → warm CI → re
 | `sandforge status` | One-screen instance summary. |
 | `sandforge logs [service] [-f]` | Tail control-plane (or a service's) logs. |
 | `sandforge graduate <repo> <branch>` | Rebase onto upstream, spin deploy-target, run e2e + PRD validation. |
-| `sandforge upstream <repo>` | Push graduated branch + open the upstream PR (only prod-touching cmd). |
+| `sandforge upstream <repo> <branch>` | Graduate then open the upstream PR (only prod-touching cmd). |
 | `sandforge e2e [--no-playwright]` | Stand it up and run the whole closed loop, validating every AC. |
 | `sandforge reset` | Wipe instance state + rotate credentials. |
 | `sandforge down [--keep]` | Tear down the control plane (optionally keep volumes). |

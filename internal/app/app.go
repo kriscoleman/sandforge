@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	sandforge "sandforge"
-	"sandforge/internal/compose"
-	"sandforge/internal/config"
-	"sandforge/internal/forge"
-	"sandforge/internal/logx"
+	sandforge "github.com/jpoley/sandforge"
+	"github.com/jpoley/sandforge/internal/compose"
+	"github.com/jpoley/sandforge/internal/config"
+	"github.com/jpoley/sandforge/internal/forge"
+	"github.com/jpoley/sandforge/internal/logx"
 )
 
 // App holds resolved config + dependencies for a single CLI invocation.
@@ -50,8 +50,11 @@ func New(quiet bool) (*App, error) {
 	}
 	cfg.RepoRoot = root
 	a := &App{
-		Cfg:         cfg,
-		Log:         logx.New(root, quiet),
+		Cfg: cfg,
+		// Logs go under the per-instance state dir (~/.sandforge/<project>), NOT the repo root or
+		// the content-addressed materialized assets dir: keeps generated logs (which can embed
+		// local tokens in clone URLs) out of version control and out of the immutable asset cache.
+		Log:         logx.New(cfg.StateDir, quiet),
 		ComposeFile: filepath.Join(root, "deploy", "control-plane", "control-plane.compose.yml"),
 	}
 	if cr, err := forge.LoadCredentials(cfg.StateDir); err == nil {
@@ -82,6 +85,12 @@ func findRepoRoot() (string, error) {
 }
 
 var hex40 = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
+
+// credInURL matches the userinfo (user:token@) of a URL so it can be redacted before logging —
+// authed clone URLs embed the Forgejo token and must never reach a log file.
+var credInURL = regexp.MustCompile(`://[^/@\s]+@`)
+
+func redactCreds(s string) string { return credInURL.ReplaceAllString(s, "://***@") }
 
 // ----- init / bootstrap (design §14) -------------------------------------------------------
 

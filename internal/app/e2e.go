@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"sandforge/internal/compose"
-	"sandforge/internal/prd"
+	"github.com/jpoley/sandforge/internal/compose"
+	"github.com/jpoley/sandforge/internal/prd"
 )
 
 func truncate(s string, n int) string {
@@ -45,6 +45,10 @@ func (a *App) E2E(playwright bool) (bool, error) {
 	canary := fmt.Sprintf("SANDFORGE-PROD-CANARY-%d", t0.UnixNano())
 	os.Setenv("GITHUB_TOKEN", canary)
 	os.Setenv("SANDFORGE_PROD_SECRET", canary)
+	// Restore process env afterwards so E2E doesn't permanently leak the canary into the global
+	// environment (matters if E2E is ever invoked in-process, e.g. from a test).
+	defer os.Unsetenv("GITHUB_TOKEN")
+	defer os.Unsetenv("SANDFORGE_PROD_SECRET")
 
 	// 0. clean slate (idempotent / repeatable)
 	a.Log.Step("e2e: resetting instance %s for a clean run", a.Cfg.Project)
@@ -72,10 +76,15 @@ func (a *App) E2E(playwright bool) (bool, error) {
 		return false, fmt.Errorf("import: %w", err)
 	}
 	// record which forge repo is the upstream target for `upstream`
-	m, _ := a.loadMeta(name)
+	m, err := a.loadMeta(name)
+	if err != nil {
+		return false, fmt.Errorf("load meta after import: %w", err)
+	}
 	m.UpstreamRepo = upName
 	m.UpstreamURL = upURL
-	a.saveMeta(m)
+	if err := a.saveMeta(m); err != nil {
+		return false, fmt.Errorf("save meta: %w", err)
+	}
 
 	// 4. AC-4: three concurrent agents on isolated worktrees
 	a.Log.Step("e2e: AC-4 — 3 concurrent agents")
@@ -280,7 +289,10 @@ func (a *App) seedUpstream(name, srcDir string) error {
 	if _, err := a.Client.CreateRepo(name, "main", false); err != nil {
 		return err
 	}
-	tmp, _ := os.MkdirTemp("", "sf-seed-")
+	tmp, err := os.MkdirTemp("", "sf-seed-")
+	if err != nil {
+		return err
+	}
 	defer os.RemoveAll(tmp)
 	// copy srcDir into a fresh git repo (exclude heavy build dirs)
 	if out, err := compose.Run(os.Environ(), "bash", "-c",

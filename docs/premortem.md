@@ -76,6 +76,23 @@ These are the *categories*; the table in §B maps concrete failure modes onto th
 | 24 | `make` required (user wants none) | — | **FIXED** | Makefile removed; `magefiles/magefile.go` provides all targets (`mage build/e2e/install/...`). |
 | 25 | go:embed silently drops nested-module `backend/` (own go.mod) | C7 | **FIXED** | Embed via tarball; `genAssets` + `Materialize` both assert `backend/main.go` + `ci.yml` are present, failing loud if not. |
 
+### Review-round findings (subagent + codex review) — all fixed
+
+| # | Failure mode | Class | Status | Fix / Guard |
+|---|--------------|-------|--------|-------------|
+| 26 | `WaitRunComplete` matched a task with empty `head_sha` → reported another agent's run as ours (false green/red) | C5 | **FIXED** | Skip empty-`HeadSHA` tasks; require a real prefix match; `continue` (not `break`) so a later terminal task for the same SHA is found. |
+| 27 | `SimulateAgent` swallowed `rev-parse` error → empty SHA fed into the above | C3 | **FIXED** | Empty/failed HEAD is now a hard error before push/wait. |
+| 28 | `prd.Runner.Timeout` was dead → a hung `verify.sh` hangs the whole CLI forever | C5 | **FIXED** | `exec.CommandContext` with the timeout; a timeout is a non-silent FAIL. |
+| 29 | `Upstream` swallowed the squash chain → could open an EMPTY PR reported as success | C3 | **FIXED** | Every git step checked; "nothing to commit" refuses to open an empty PR. |
+| 30 | Concurrent `git worktree add` on one bare repo → intermittent AC-4 flake | C7 | **FIXED** | Serialized behind a mutex (push + CI wait stay parallel). |
+| 31 | Upstream default branch hardcoded `main` (despite a "detect" comment) | — | **FIXED** | `upstreamDefaultBranch` reads `refs/remotes/upstream/HEAD`, preserving slashes (`release/2026`). |
+| 32 | `loadMeta` error swallowed in E2E → nil-deref panic | C3 | **FIXED** | Checked + wrapped. |
+| 33 | Materialize TOCTOU: two processes corrupt one hash dir | C7 | **FIXED** | Extract to a temp dir + atomic rename; adopt a winner's dir; prune stale hashes. |
+| 34 | Forgejo **token leaked into committed `.logs/`** | — | **FIXED** | `.logs/` gitignored + untracked; logs moved to the state dir; authed URLs redacted before logging. |
+| 35 | `go install sandforge/...@latest` impossible (module path had no dot) | — | **FIXED** | Module renamed to `github.com/jpoley/sandforge`. |
+| 36 | Default `/var/run/docker.sock` breaks rootless / custom Docker | C1 | **FIXED** | `detectDockerSocket` falls back to `$DOCKER_HOST` / `$XDG_RUNTIME_DIR/docker.sock`. |
+| 37 | `sandforge upstream` was a documented command that always errored | — | **FIXED** | Wired to graduate→PR; real GitHub remotes open the PR via `gh`. |
+
 ---
 
 ## C. The standing rule for new code

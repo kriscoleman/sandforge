@@ -117,6 +117,9 @@ func Load(repoRoot string) (*Config, error) {
 	if v := os.Getenv("SANDFORGE_DOCKER_SOCKET"); v != "" {
 		c.DockerSocket = v
 	}
+	if c.DockerSocket == "" {
+		c.DockerSocket = detectDockerSocket()
+	}
 	// network defaults off project name if customized
 	if c.Network == "sandforge-net" && c.Project != "sandforge" {
 		c.Network = c.Project + "-net"
@@ -127,6 +130,31 @@ func Load(repoRoot string) (*Config, error) {
 	home, _ := os.UserHomeDir()
 	c.StateDir = filepath.Join(home, ".sandforge", c.Project)
 	return c, nil
+}
+
+// detectDockerSocket finds the host docker socket without assuming the default path, so rootless
+// Docker (socket under $XDG_RUNTIME_DIR) and custom DOCKER_HOST setups work without manual config.
+// Order: $DOCKER_HOST (unix:// only) → /var/run/docker.sock if present → $XDG_RUNTIME_DIR/docker.sock
+// → conventional default (so behavior is unchanged on a standard host).
+func detectDockerSocket() string {
+	if dh := os.Getenv("DOCKER_HOST"); strings.HasPrefix(dh, "unix://") {
+		return strings.TrimPrefix(dh, "unix://")
+	}
+	const def = "/var/run/docker.sock"
+	if _, err := os.Stat(def); err == nil {
+		return def
+	}
+	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
+		if p := filepath.Join(xdg, "docker.sock"); fileExists(p) {
+			return p
+		}
+	}
+	return def
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 // DetectDockerGID returns the gid that owns the docker socket *as a container sees it* — the only

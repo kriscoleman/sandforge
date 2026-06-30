@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"sandforge/internal/app"
+	"github.com/jpoley/sandforge/internal/app"
 )
 
 const usage = `sandforge — one-command local inner-loop SDLC forge
@@ -78,7 +78,24 @@ func main() {
 			os.Exit(1)
 		}
 	case "upstream":
-		die(fmt.Errorf("run `sandforge graduate` then `upstream` in one session, or use `sandforge e2e`; standalone upstream needs a prior graduate artifact"))
+		// Production-touching: graduate (rebase + e2e + PRD gates) then open the upstream PR. The
+		// gates block the PR on any failed staging-main criterion, so this never ships un-validated.
+		if len(args) < 2 {
+			die(fmt.Errorf("usage: sandforge upstream <repo> <branch>"))
+		}
+		gr, err := a.Graduate(args[0], args[1], "", nil, nil)
+		if err != nil {
+			die(err)
+		}
+		if !gr.Report.Passed() {
+			fmt.Print(gr.PRBody)
+			die(fmt.Errorf("upstream blocked: %d staging-main gate(s) failed", len(gr.Report.BlockingFails)))
+		}
+		pr, err := a.Upstream(args[0], gr)
+		if err != nil {
+			die(err)
+		}
+		fmt.Printf("opened upstream PR #%d: %s\n", pr.Number, pr.URL)
 	case "e2e":
 		fs := flag.NewFlagSet("e2e", flag.ExitOnError)
 		noPW := fs.Bool("no-playwright", false, "skip Playwright UI criteria (SC-6/SC-7)")

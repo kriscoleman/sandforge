@@ -181,11 +181,18 @@ func (c *Client) WaitRunComplete(owner, repo, headSHA string, timeout time.Durat
 		tasks, e := c.Tasks(owner, repo)
 		if e == nil {
 			for _, t := range tasks {
+				// A task with an empty head_sha (queued/unassigned) must NOT match — otherwise
+				// HasPrefix(x, "") is always true and we'd report another run's status as ours.
+				if t.HeadSHA == "" {
+					continue
+				}
 				if headSHA == "" || strings.HasPrefix(t.HeadSHA, headSHA) || strings.HasPrefix(headSHA, t.HeadSHA) {
 					if terminal[t.Status] {
 						return t.Status == "success", time.Since(start), t.Status, nil
 					}
-					break
+					// Non-terminal match: keep scanning in case a later task for the same SHA is
+					// already terminal; otherwise we poll again after the sleep.
+					continue
 				}
 			}
 		}

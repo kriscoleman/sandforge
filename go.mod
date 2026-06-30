@@ -1,4 +1,4 @@
-module sandforge
+module github.com/jpoley/sandforge
 
 go 1.25.4
 

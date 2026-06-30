@@ -48,16 +48,23 @@ func Build() error {
 // assetRoots are the trees baked into the binary (relative to repo root).
 var assetRoots = []string{"deploy", "docs/prd.md"}
 
-// assetExclude matches path fragments that must never be embedded (npm/build output, vcs, logs).
-var assetExclude = []string{
-	"/node_modules/", "/dist/", "/test-results/", "/playwright-report/",
-	"/.git/", "/tasksapp", ".log",
+// assetExcludeFrag matches path fragments that must never be embedded (npm/build output, vcs).
+var assetExcludeFrag = []string{
+	"/node_modules/", "/dist/", "/test-results/", "/playwright-report/", "/.git/",
 }
+
+// assetExcludeSuffix matches build artifacts by suffix (anchored so we don't drop e.g. changelog).
+var assetExcludeSuffix = []string{"/tasksapp", ".log"}
 
 func excluded(rel string) bool {
 	p := "/" + filepath.ToSlash(rel)
-	for _, frag := range assetExclude {
+	for _, frag := range assetExcludeFrag {
 		if strings.Contains(p, frag) {
+			return true
+		}
+	}
+	for _, suf := range assetExcludeSuffix {
+		if strings.HasSuffix(p, suf) {
 			return true
 		}
 	}

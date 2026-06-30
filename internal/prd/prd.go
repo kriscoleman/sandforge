@@ -4,6 +4,7 @@
 package prd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -119,13 +120,22 @@ func (rn *Runner) Validate(p *PRD, emit func(Result)) *Report {
 			continue
 		}
 		start := time.Now()
-		cmd := exec.Command("bash", rn.VerifyScript, c.ID)
+		// Enforce the per-criterion timeout (the field was previously unused): a hung verify.sh
+		// must FAIL loud, not block the whole CLI forever (and leave the deploy-target stack up).
+		ctx, cancel := context.WithTimeout(context.Background(), rn.Timeout)
+		cmd := exec.CommandContext(ctx, "bash", rn.VerifyScript, c.ID)
 		cmd.Dir = rn.WorkDir
 		cmd.Env = rn.Env
 		out, err := cmd.CombinedOutput()
+		cancel()
 		res.Elapsed = time.Since(start)
 		res.Output = strings.TrimSpace(string(out))
-		res.Pass = err == nil
+		if ctx.Err() == context.DeadlineExceeded {
+			res.Pass = false
+			res.Output += fmt.Sprintf("\n[verify timed out after %s]", rn.Timeout)
+		} else {
+			res.Pass = err == nil
+		}
 		rep.Results = append(rep.Results, res)
 		if !res.Pass && c.Gate == "staging-main" {
 			rep.BlockingFails = append(rep.BlockingFails, res)
