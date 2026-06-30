@@ -123,11 +123,13 @@ func (a *App) SimulateAgent(name, agent, slug, changeFile, changeContent string)
 	// isolated worktree off the shared bare clone (design §8). Serialize the worktree-admin step
 	// (the push + CI wait below stay parallel) to avoid concurrent ref/packed-refs lock contention.
 	worktreeMu.Lock()
-	_, addErr := runGit(bare, "worktree", "add", "-f", "-B", branch, wt, "main")
+	addOut, addErr := runGit(bare, "worktree", "add", "-f", "-B", branch, wt, "main")
 	worktreeMu.Unlock()
 	if addErr != nil {
-		out, _ := runGit(bare, "worktree", "list")
-		return nil, fmt.Errorf("worktree add %s: %w\n%s", branch, addErr, out)
+		// Include git's own output (the actual "cannot lock ref"/contention message) plus the
+		// current worktree list — both are what you need to diagnose this path.
+		list, _ := runGit(bare, "worktree", "list")
+		return nil, fmt.Errorf("worktree add %s: %w\n%s\n--- worktrees ---\n%s", branch, addErr, addOut, list)
 	}
 	defer func() {
 		worktreeMu.Lock()
