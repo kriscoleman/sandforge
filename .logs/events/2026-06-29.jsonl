@@ -1,0 +1,172 @@
+{"kind":"step","msg":"init: ensuring CI job image sandforge/ci:ubuntu-22.04","ts":"2026-06-29T23:35:34Z"}
+{"kind":"step","msg":"init: bringing up control plane (postgres + forgejo + lb)","ts":"2026-06-29T23:35:34Z"}
+{"kind":"step","msg":"init: health-gating forge at http://127.0.0.1:3000","ts":"2026-06-29T23:35:40Z"}
+{"kind":"health","msg":"forge healthy","ts":"2026-06-29T23:35:40Z","url":"http://127.0.0.1:3000"}
+{"kind":"step","msg":"init: seeding admin user (idempotent)","ts":"2026-06-29T23:35:40Z"}
+{"kind":"step","msg":"init: ensuring API token","ts":"2026-06-29T23:35:40Z"}
+{"kind":"step","msg":"init: registering act_runner (chicken-and-egg sequenced)","ts":"2026-06-29T23:35:40Z"}
+{"kind":"step","msg":"init: starting warm runner","ts":"2026-06-29T23:35:41Z"}
+{"kind":"runner","msg":"online","ts":"2026-06-29T23:35:42Z"}
+{"kind":"step","msg":"init: ensuring CI job image sandforge/ci:ubuntu-22.04","ts":"2026-06-29T23:35:47Z"}
+{"kind":"step","msg":"init: bringing up control plane (postgres + forgejo + lb)","ts":"2026-06-29T23:35:47Z"}
+{"kind":"step","msg":"init: health-gating forge at http://127.0.0.1:3000","ts":"2026-06-29T23:35:49Z"}
+{"kind":"health","msg":"forge healthy","ts":"2026-06-29T23:35:49Z","url":"http://127.0.0.1:3000"}
+{"kind":"step","msg":"init: seeding admin user (idempotent)","ts":"2026-06-29T23:35:49Z"}
+{"kind":"step","msg":"init: ensuring API token","ts":"2026-06-29T23:35:49Z"}
+{"kind":"step","msg":"init: registering act_runner (chicken-and-egg sequenced)","ts":"2026-06-29T23:35:49Z"}
+{"kind":"step","msg":"init: starting warm runner","ts":"2026-06-29T23:35:49Z"}
+{"kind":"runner","msg":"online","ts":"2026-06-29T23:35:50Z"}
+{"kind":"step","msg":"e2e: resetting instance sandforge for a clean run","ts":"2026-06-29T23:37:18Z"}
+{"kind":"step","msg":"down: tearing down control plane (keepVolumes=false)","ts":"2026-06-29T23:37:18Z"}
+{"kind":"step","msg":"reset: wiping state dir /home/jpoley/.sandforge/sandforge","ts":"2026-06-29T23:37:20Z"}
+{"kind":"step","msg":"init: ensuring CI job image sandforge/ci:ubuntu-22.04","ts":"2026-06-29T23:37:20Z"}
+{"kind":"step","msg":"init: bringing up control plane (postgres + forgejo + lb)","ts":"2026-06-29T23:37:20Z"}
+{"kind":"step","msg":"init: health-gating forge at http://127.0.0.1:3000","ts":"2026-06-29T23:37:26Z"}
+{"kind":"health","msg":"forge healthy","ts":"2026-06-29T23:37:26Z","url":"http://127.0.0.1:3000"}
+{"kind":"step","msg":"init: seeding admin user (idempotent)","ts":"2026-06-29T23:37:26Z"}
+{"kind":"step","msg":"init: ensuring API token","ts":"2026-06-29T23:37:26Z"}
+{"kind":"step","msg":"init: registering act_runner (chicken-and-egg sequenced)","ts":"2026-06-29T23:37:26Z"}
+{"kind":"step","msg":"init: starting warm runner","ts":"2026-06-29T23:37:27Z"}
+{"kind":"runner","msg":"online","ts":"2026-06-29T23:37:28Z"}
+{"kind":"step","msg":"e2e: seeding local upstream forge repo tasks-upstream from /home/jpoley/jarvis/jp/sandforge/deploy/tasks-app","ts":"2026-06-29T23:37:28Z"}
+{"kind":"step","msg":"import: seeding tasks from http://sandforge:c3e7ed20e2eeda614b0304c8fa8a1afc5768ae9f@127.0.0.1:3000/sandforge/tasks-upstream.git","ts":"2026-06-29T23:37:29Z"}
+{"clone":"http://127.0.0.1:3000/sandforge/tasks","kind":"import","msg":"done","repo":"tasks","ts":"2026-06-29T23:37:29Z"}
+{"kind":"step","msg":"e2e: AC-4 — 3 concurrent agents","ts":"2026-06-29T23:37:29Z"}
+{"agent":"codex","branch":"work/codex/feature-1","elapsed_s":26.791006339,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:37:56Z"}
+{"agent":"cursor","branch":"work/cursor/feature-2","elapsed_s":36.021444323,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:38:06Z"}
+{"agent":"claude","branch":"work/claude/feature-0","elapsed_s":38.069528227,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:38:08Z"}
+{"desc":"3 concurrent agents, no collision/corruption","detail":"3/3 agents green on isolated worktrees: work/codex/feature-1, work/cursor/feature-2, work/claude/feature-0","kind":"ac","msg":"AC-4 pass","ts":"2026-06-29T23:38:08Z"}
+{"desc":"Inner loop ≤30s (push→warm CI green→mergeable)","detail":"fastest agent loop = 26.8s (≤30s). GH 'faster-than' = manual benchmark (D-003)","kind":"ac","msg":"AC-1 pass","ts":"2026-06-29T23:38:08Z"}
+{"agent":"warmcheck","branch":"work/warmcheck/ping","elapsed_s":10.480698589,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:38:18Z"}
+{"desc":"Warm runner overhead small (≤5s runner penalty)","detail":"warm loop round-trip = 10.5s (no cold-runner penalty; runner stayed up)","kind":"ac","msg":"AC-2 pass","ts":"2026-06-29T23:38:18Z"}
+{"desc":"Review handoff (agent→review comment)","detail":"review comment on PR #1 in 0.4s (≤ Copilot turnaround = manual compare)","kind":"ac","msg":"AC-3 pass","ts":"2026-06-29T23:38:19Z"}
+{"kind":"step","msg":"e2e: promote work → staging → main","ts":"2026-06-29T23:38:19Z"}
+{"kind":"promote","msg":"work/codex/feature-1-\u003estaging","repo":"tasks","ts":"2026-06-29T23:38:19Z"}
+{"kind":"promote","msg":"staging-\u003emain","repo":"tasks","ts":"2026-06-29T23:38:19Z"}
+{"kind":"step","msg":"e2e: graduate (deploy-target + PRD validation)","ts":"2026-06-29T23:38:19Z"}
+{"kind":"step","msg":"graduate: tasks @ main","ts":"2026-06-29T23:38:19Z"}
+{"kind":"step","msg":"graduate: spinning deploy-target stack on :8088","ts":"2026-06-29T23:38:19Z"}
+{"kind":"deploy-target","msg":"healthy","ts":"2026-06-29T23:38:42Z","up_s":22.976070514}
+{"kind":"step","msg":"graduate: validating PRD success criteria","ts":"2026-06-29T23:38:42Z"}
+{"elapsed_s":0.013332145,"gate":"work-staging","kind":"prd","msg":"SC-1 pass","ts":"2026-06-29T23:38:42Z"}
+{"elapsed_s":0.02313094,"gate":"work-staging","kind":"prd","msg":"SC-2 pass","ts":"2026-06-29T23:38:42Z"}
+{"elapsed_s":0.059910053,"gate":"work-staging","kind":"prd","msg":"SC-3 pass","ts":"2026-06-29T23:38:43Z"}
+{"elapsed_s":0.031283394,"gate":"work-staging","kind":"prd","msg":"SC-4 pass","ts":"2026-06-29T23:38:43Z"}
+{"elapsed_s":5.574318463,"gate":"staging-main","kind":"prd","msg":"SC-5 pass","ts":"2026-06-29T23:38:48Z"}
+{"elapsed_s":1.487694551,"gate":"staging-main","kind":"prd","msg":"SC-6 pass","ts":"2026-06-29T23:38:50Z"}
+{"elapsed_s":1.552140788,"gate":"staging-main","kind":"prd","msg":"SC-7 pass","ts":"2026-06-29T23:38:51Z"}
+{"elapsed_s":1.188961136,"gate":"work-staging","kind":"prd","msg":"SC-8 pass","ts":"2026-06-29T23:38:52Z"}
+{"elapsed_s":18.082506492,"gate":"staging-main","kind":"prd","msg":"SC-9 pass","ts":"2026-06-29T23:39:10Z"}
+{"elapsed_s":0.12306015,"gate":"staging-main","kind":"prd","msg":"SC-10 pass","ts":"2026-06-29T23:39:11Z"}
+{"kind":"step","msg":"graduate: tearing down deploy-target","ts":"2026-06-29T23:39:11Z"}
+{"desc":"Full e2e vs running deploy-target (spun+torn down)","detail":"deploy-target spun on demand; 10 SC pass / 0 fail / 0 skip","kind":"ac","msg":"AC-8 pass","ts":"2026-06-29T23:39:11Z"}
+{"desc":"PRD machine-checked (staging-main gates)","detail":"all staging-main gates passed; 10 SC pass","kind":"ac","msg":"AC-7 pass","ts":"2026-06-29T23:39:11Z"}
+{"kind":"upstream","msg":"PR opened","number":1,"repo":"tasks-upstream","ts":"2026-06-29T23:39:12Z","url":"http://127.0.0.1:3000/sandforge/tasks-upstream/pulls/1"}
+{"desc":"One clean squash PR to upstream","detail":"PR #1 opened on tasks-upstream with PRD report (squash default)","kind":"ac","msg":"AC-6 pass","ts":"2026-06-29T23:39:12Z"}
+{"desc":"No prod creds readable by runner/agent","detail":"runner env clean of GITHUB_TOKEN,GH_TOKEN,AWS_SECRET_ACCESS_KEY,GITLAB_TOKEN,NPM_TOKEN (upstream creds only in `upstream` step)","kind":"ac","msg":"AC-5 pass","ts":"2026-06-29T23:39:12Z"}
+{"desc":"Footprint (control plane RAM)","detail":"control plane ≈ 272 MiB across 4 services (target ≤~2GB)","kind":"ac","msg":"AC-9 pass","ts":"2026-06-29T23:39:14Z"}
+{"all_ok":true,"count":9,"kind":"e2e-report","msg":"complete","total_s":116.235039214,"ts":"2026-06-29T23:39:14Z"}
+{"kind":"step","msg":"e2e: resetting instance sandforge for a clean run","ts":"2026-06-29T23:40:01Z"}
+{"kind":"step","msg":"down: tearing down control plane (keepVolumes=false)","ts":"2026-06-29T23:40:01Z"}
+{"kind":"step","msg":"reset: wiping state dir /home/jpoley/.sandforge/sandforge","ts":"2026-06-29T23:40:03Z"}
+{"kind":"step","msg":"init: ensuring CI job image sandforge/ci:ubuntu-22.04","ts":"2026-06-29T23:40:03Z"}
+{"kind":"step","msg":"init: bringing up control plane (postgres + forgejo + lb)","ts":"2026-06-29T23:40:03Z"}
+{"kind":"step","msg":"init: health-gating forge at http://127.0.0.1:3000","ts":"2026-06-29T23:40:09Z"}
+{"kind":"health","msg":"forge healthy","ts":"2026-06-29T23:40:09Z","url":"http://127.0.0.1:3000"}
+{"kind":"step","msg":"init: seeding admin user (idempotent)","ts":"2026-06-29T23:40:09Z"}
+{"kind":"step","msg":"init: ensuring API token","ts":"2026-06-29T23:40:10Z"}
+{"kind":"step","msg":"init: registering act_runner (chicken-and-egg sequenced)","ts":"2026-06-29T23:40:10Z"}
+{"kind":"step","msg":"init: starting warm runner","ts":"2026-06-29T23:40:10Z"}
+{"kind":"runner","msg":"online","ts":"2026-06-29T23:40:11Z"}
+{"kind":"step","msg":"e2e: seeding local upstream forge repo tasks-upstream from /home/jpoley/jarvis/jp/sandforge/deploy/tasks-app","ts":"2026-06-29T23:40:11Z"}
+{"kind":"step","msg":"import: seeding tasks from http://sandforge:7fce172b4ed13c7f8d6a3d60c81c30903598a59a@127.0.0.1:3000/sandforge/tasks-upstream.git","ts":"2026-06-29T23:40:12Z"}
+{"clone":"http://127.0.0.1:3000/sandforge/tasks","kind":"import","msg":"done","repo":"tasks","ts":"2026-06-29T23:40:13Z"}
+{"kind":"step","msg":"e2e: AC-4 — 3 concurrent agents","ts":"2026-06-29T23:40:13Z"}
+{"agent":"claude","branch":"work/claude/feature-0","elapsed_s":24.812383508,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:40:38Z"}
+{"agent":"codex","branch":"work/codex/feature-1","elapsed_s":33.110575271,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:40:46Z"}
+{"agent":"cursor","branch":"work/cursor/feature-2","elapsed_s":35.115179489,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:40:48Z"}
+{"desc":"3 concurrent agents, no collision/corruption","detail":"3/3 agents green on isolated worktrees: work/claude/feature-0, work/codex/feature-1, work/cursor/feature-2","kind":"ac","msg":"AC-4 pass","ts":"2026-06-29T23:40:48Z"}
+{"desc":"Inner loop ≤30s (push→warm CI green→mergeable)","detail":"fastest agent loop = 24.8s (≤30s). GH 'faster-than' = manual benchmark (D-003)","kind":"ac","msg":"AC-1 pass","ts":"2026-06-29T23:40:48Z"}
+{"agent":"warmcheck","branch":"work/warmcheck/ping","elapsed_s":10.490871473,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:40:59Z"}
+{"desc":"Warm runner overhead small (≤5s runner penalty)","detail":"warm loop round-trip = 10.5s (no cold-runner penalty; runner stayed up)","kind":"ac","msg":"AC-2 pass","ts":"2026-06-29T23:40:59Z"}
+{"desc":"Review handoff (agent→review comment)","detail":"review comment on PR #1 in 0.4s (≤ Copilot turnaround = manual compare)","kind":"ac","msg":"AC-3 pass","ts":"2026-06-29T23:40:59Z"}
+{"kind":"step","msg":"e2e: promote work → staging → main","ts":"2026-06-29T23:40:59Z"}
+{"kind":"promote","msg":"work/claude/feature-0-\u003estaging","repo":"tasks","ts":"2026-06-29T23:40:59Z"}
+{"kind":"promote","msg":"staging-\u003emain","repo":"tasks","ts":"2026-06-29T23:41:00Z"}
+{"kind":"step","msg":"e2e: graduate (deploy-target + PRD validation)","ts":"2026-06-29T23:41:00Z"}
+{"kind":"step","msg":"graduate: tasks @ main","ts":"2026-06-29T23:41:00Z"}
+{"kind":"step","msg":"graduate: spinning deploy-target stack on :8088","ts":"2026-06-29T23:41:00Z"}
+{"kind":"deploy-target","msg":"healthy","ts":"2026-06-29T23:41:18Z","up_s":17.702050257}
+{"kind":"step","msg":"graduate: validating PRD success criteria","ts":"2026-06-29T23:41:18Z"}
+{"elapsed_s":0.012099126,"gate":"work-staging","kind":"prd","msg":"SC-1 pass","ts":"2026-06-29T23:41:18Z"}
+{"elapsed_s":0.02394668,"gate":"work-staging","kind":"prd","msg":"SC-2 pass","ts":"2026-06-29T23:41:18Z"}
+{"elapsed_s":0.062202482,"gate":"work-staging","kind":"prd","msg":"SC-3 pass","ts":"2026-06-29T23:41:18Z"}
+{"elapsed_s":0.034981164,"gate":"work-staging","kind":"prd","msg":"SC-4 pass","ts":"2026-06-29T23:41:18Z"}
+{"elapsed_s":5.578926921,"gate":"staging-main","kind":"prd","msg":"SC-5 pass","ts":"2026-06-29T23:41:23Z"}
+{"elapsed_s":1.447666764,"gate":"staging-main","kind":"prd","msg":"SC-6 pass","ts":"2026-06-29T23:41:25Z"}
+{"elapsed_s":1.413710402,"gate":"staging-main","kind":"prd","msg":"SC-7 pass","ts":"2026-06-29T23:41:26Z"}
+{"elapsed_s":1.216969113,"gate":"work-staging","kind":"prd","msg":"SC-8 pass","ts":"2026-06-29T23:41:27Z"}
+{"elapsed_s":18.059245751,"gate":"staging-main","kind":"prd","msg":"SC-9 pass","ts":"2026-06-29T23:41:45Z"}
+{"elapsed_s":0.135661972,"gate":"staging-main","kind":"prd","msg":"SC-10 pass","ts":"2026-06-29T23:41:46Z"}
+{"kind":"step","msg":"graduate: tearing down deploy-target","ts":"2026-06-29T23:41:46Z"}
+{"desc":"Full e2e vs running deploy-target (spun+torn down)","detail":"deploy-target spun on demand; 10 SC pass / 0 fail / 0 skip","kind":"ac","msg":"AC-8 pass","ts":"2026-06-29T23:41:46Z"}
+{"desc":"PRD machine-checked (staging-main gates)","detail":"all staging-main gates passed; 10 SC pass","kind":"ac","msg":"AC-7 pass","ts":"2026-06-29T23:41:46Z"}
+{"kind":"upstream","msg":"PR opened","number":1,"repo":"tasks-upstream","ts":"2026-06-29T23:41:47Z","url":"http://127.0.0.1:3000/sandforge/tasks-upstream/pulls/1"}
+{"desc":"One clean squash PR to upstream","detail":"PR #1 opened on tasks-upstream with PRD report (squash default)","kind":"ac","msg":"AC-6 pass","ts":"2026-06-29T23:41:47Z"}
+{"desc":"No prod creds readable by runner/agent","detail":"runner env clean of GITHUB_TOKEN,GH_TOKEN,AWS_SECRET_ACCESS_KEY,GITLAB_TOKEN,NPM_TOKEN (upstream creds only in `upstream` step)","kind":"ac","msg":"AC-5 pass","ts":"2026-06-29T23:41:47Z"}
+{"desc":"Footprint (control plane RAM)","detail":"control plane ≈ 275 MiB across 4 services (target ≤~2GB)","kind":"ac","msg":"AC-9 pass","ts":"2026-06-29T23:41:50Z"}
+{"all_ok":true,"count":9,"kind":"e2e-report","msg":"complete","total_s":108.75132718,"ts":"2026-06-29T23:41:50Z"}
+{"kind":"step","msg":"e2e: resetting instance sandforge for a clean run","ts":"2026-06-29T23:45:57Z"}
+{"kind":"step","msg":"down: tearing down control plane (keepVolumes=false)","ts":"2026-06-29T23:45:57Z"}
+{"kind":"step","msg":"reset: wiping state dir /home/jpoley/.sandforge/sandforge","ts":"2026-06-29T23:45:59Z"}
+{"kind":"step","msg":"init: ensuring CI job image sandforge/ci:ubuntu-22.04","ts":"2026-06-29T23:45:59Z"}
+{"kind":"step","msg":"init: bringing up control plane (postgres + forgejo + lb)","ts":"2026-06-29T23:46:00Z"}
+{"kind":"step","msg":"init: health-gating forge at http://127.0.0.1:3000","ts":"2026-06-29T23:46:06Z"}
+{"kind":"health","msg":"forge healthy","ts":"2026-06-29T23:46:06Z","url":"http://127.0.0.1:3000"}
+{"kind":"step","msg":"init: seeding admin user (idempotent)","ts":"2026-06-29T23:46:06Z"}
+{"kind":"step","msg":"init: ensuring API token","ts":"2026-06-29T23:46:06Z"}
+{"kind":"step","msg":"init: registering act_runner (chicken-and-egg sequenced)","ts":"2026-06-29T23:46:06Z"}
+{"kind":"step","msg":"init: starting warm runner","ts":"2026-06-29T23:46:06Z"}
+{"kind":"runner","msg":"online","ts":"2026-06-29T23:46:08Z"}
+{"kind":"step","msg":"e2e: seeding local upstream forge repo tasks-upstream from /home/jpoley/jarvis/jp/sandforge/deploy/tasks-app","ts":"2026-06-29T23:46:08Z"}
+{"kind":"step","msg":"import: seeding tasks from http://sandforge:90d71d4d7f06116420cda053fc27d1f59491f51e@127.0.0.1:3000/sandforge/tasks-upstream.git","ts":"2026-06-29T23:46:09Z"}
+{"clone":"http://127.0.0.1:3000/sandforge/tasks","kind":"import","msg":"done","repo":"tasks","ts":"2026-06-29T23:46:09Z"}
+{"kind":"step","msg":"e2e: AC-4 — 3 concurrent agents","ts":"2026-06-29T23:46:09Z"}
+{"agent":"claude","branch":"work/claude/feature-0","elapsed_s":21.863828243,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:46:31Z"}
+{"agent":"cursor","branch":"work/cursor/feature-2","elapsed_s":31.043621794,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:46:40Z"}
+{"agent":"codex","branch":"work/codex/feature-1","elapsed_s":33.118798611,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:46:42Z"}
+{"desc":"3 concurrent agents, no collision/corruption","detail":"3/3 agents green on isolated worktrees: work/claude/feature-0, work/cursor/feature-2, work/codex/feature-1","kind":"ac","msg":"AC-4 pass","ts":"2026-06-29T23:46:42Z"}
+{"desc":"Inner loop ≤30s (push→warm CI green→mergeable)","detail":"fastest agent loop = 21.9s (≤30s). GH 'faster-than' = manual benchmark (D-003)","kind":"ac","msg":"AC-1 pass","ts":"2026-06-29T23:46:42Z"}
+{"agent":"warmcheck","branch":"work/warmcheck/ping","elapsed_s":10.466891397,"green":true,"kind":"agent","msg":"inner-loop","status":"success","ts":"2026-06-29T23:46:53Z"}
+{"desc":"Warm runner overhead small (≤5s runner penalty)","detail":"warm loop round-trip = 10.5s (no cold-runner penalty; runner stayed up)","kind":"ac","msg":"AC-2 pass","ts":"2026-06-29T23:46:53Z"}
+{"desc":"Review handoff (agent→review comment)","detail":"review comment on PR #1 in 0.3s (≤ Copilot turnaround = manual compare)","kind":"ac","msg":"AC-3 pass","ts":"2026-06-29T23:46:53Z"}
+{"kind":"step","msg":"e2e: promote work → staging → main","ts":"2026-06-29T23:46:53Z"}
+{"kind":"promote","msg":"work/claude/feature-0-\u003estaging","repo":"tasks","ts":"2026-06-29T23:46:54Z"}
+{"kind":"promote","msg":"staging-\u003emain","repo":"tasks","ts":"2026-06-29T23:46:54Z"}
+{"kind":"step","msg":"e2e: graduate (deploy-target + PRD validation)","ts":"2026-06-29T23:46:54Z"}
+{"kind":"step","msg":"graduate: tasks @ main","ts":"2026-06-29T23:46:54Z"}
+{"kind":"step","msg":"graduate: spinning deploy-target stack on :8088","ts":"2026-06-29T23:46:54Z"}
+{"kind":"deploy-target","msg":"healthy","ts":"2026-06-29T23:47:12Z","up_s":17.81501642}
+{"kind":"step","msg":"graduate: validating PRD success criteria","ts":"2026-06-29T23:47:12Z"}
+{"elapsed_s":0.011777555,"gate":"work-staging","kind":"prd","msg":"SC-1 pass","ts":"2026-06-29T23:47:12Z"}
+{"elapsed_s":0.025376321,"gate":"work-staging","kind":"prd","msg":"SC-2 pass","ts":"2026-06-29T23:47:12Z"}
+{"elapsed_s":0.06579226,"gate":"work-staging","kind":"prd","msg":"SC-3 pass","ts":"2026-06-29T23:47:12Z"}
+{"elapsed_s":0.031045763,"gate":"work-staging","kind":"prd","msg":"SC-4 pass","ts":"2026-06-29T23:47:12Z"}
+{"elapsed_s":5.579783203,"gate":"staging-main","kind":"prd","msg":"SC-5 pass","ts":"2026-06-29T23:47:18Z"}
+{"elapsed_s":1.455542916,"gate":"staging-main","kind":"prd","msg":"SC-6 pass","ts":"2026-06-29T23:47:19Z"}
+{"elapsed_s":1.455508255,"gate":"staging-main","kind":"prd","msg":"SC-7 pass","ts":"2026-06-29T23:47:21Z"}
+{"elapsed_s":1.287307526,"gate":"work-staging","kind":"prd","msg":"SC-8 pass","ts":"2026-06-29T23:47:22Z"}
+{"elapsed_s":18.026546514,"gate":"staging-main","kind":"prd","msg":"SC-9 pass","ts":"2026-06-29T23:47:40Z"}
+{"elapsed_s":0.142518818,"gate":"staging-main","kind":"prd","msg":"SC-10 pass","ts":"2026-06-29T23:47:40Z"}
+{"kind":"step","msg":"graduate: tearing down deploy-target","ts":"2026-06-29T23:47:40Z"}
+{"desc":"Full e2e vs running deploy-target (spun+torn down)","detail":"deploy-target spun on demand; 10 SC pass / 0 fail / 0 skip","kind":"ac","msg":"AC-8 pass","ts":"2026-06-29T23:47:41Z"}
+{"desc":"PRD machine-checked (staging-main gates)","detail":"all staging-main gates passed; 10 SC pass","kind":"ac","msg":"AC-7 pass","ts":"2026-06-29T23:47:41Z"}
+{"kind":"upstream","msg":"PR opened","number":1,"repo":"tasks-upstream","ts":"2026-06-29T23:47:41Z","url":"http://127.0.0.1:3000/sandforge/tasks-upstream/pulls/1"}
+{"desc":"One clean squash PR to upstream","detail":"PR #1 opened on tasks-upstream with PRD report (squash default)","kind":"ac","msg":"AC-6 pass","ts":"2026-06-29T23:47:41Z"}
+{"desc":"No prod creds readable by runner/agent (canary)","detail":"planted prod canary absent from runner env AND CI logs; no GITHUB_TOKEN/GH_TOKEN/AWS_SECRET_ACCESS_KEY/GITLAB_TOKEN/NPM_TOKEN present (creds only in `upstream` step)","kind":"ac","msg":"AC-5 pass","ts":"2026-06-29T23:47:41Z"}
+{"kind":"step","msg":"e2e: negative gates (red CI + upstream block)","ts":"2026-06-29T23:47:41Z"}
+{"agent":"redteam","branch":"work/redteam/break","elapsed_s":12.741519465,"green":false,"kind":"agent","msg":"inner-loop","status":"failure","ts":"2026-06-29T23:47:54Z"}
+{"desc":"Bad change turns CI RED (checks are real)","detail":"redteam branch failed CI (status=failure) — not a vacuous green","kind":"ac","msg":"GATE-CI pass","ts":"2026-06-29T23:47:54Z"}
+{"desc":"Failed staging-main gate blocks upstream (AC-7)","detail":"upstream refused: refusing upstream: 1 staging-main gate(s) failed (goal.md AC-7)","kind":"ac","msg":"GATE-PRD pass","ts":"2026-06-29T23:47:54Z"}
+{"desc":"Footprint (control plane RAM)","detail":"control plane ≈ 241 MiB across 4 services (target ≤~2GB)","kind":"ac","msg":"AC-9 pass","ts":"2026-06-29T23:47:56Z"}
+{"all_ok":true,"count":11,"kind":"e2e-report","msg":"complete","total_s":118.832257725,"ts":"2026-06-29T23:47:56Z"}

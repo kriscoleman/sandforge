@@ -1,0 +1,249 @@
+// Package forge handles Forgejo: the idempotent bootstrap (health-gate -> admin -> tokens ->
+// runner registration -> online, design §14) plus a small REST client for repo/PR operations.
+package forge
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Client talks to a Forgejo instance over its REST API using an access token.
+type Client struct {
+	Base  string // e.g. http://127.0.0.1:3000
+	Token string
+	http  *http.Client
+}
+
+func NewClient(base, token string) *Client {
+	return &Client{Base: strings.TrimRight(base, "/"), Token: token, http: &http.Client{Timeout: 30 * time.Second}}
+}
+
+func (c *Client) do(method, path string, body any) (*http.Response, error) {
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, c.Base+path, r)
+	if err != nil {
+		return nil, err
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "token "+c.Token)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return c.http.Do(req)
+}
+
+// WaitHealthy polls /api/healthz until it reports pass or the deadline elapses (design §14:
+// the clone URL is not printed until the forge answers).
+func WaitHealthy(base string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	hc := &http.Client{Timeout: 3 * time.Second}
+	base = strings.TrimRight(base, "/")
+	for time.Now().Before(deadline) {
+		resp, err := hc.Get(base + "/api/healthz")
+		if err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode == 200 && strings.Contains(string(b), "\"pass\"") {
+				return nil
+			}
+		}
+		time.Sleep(1 * time.Second)
+	}
+	return fmt.Errorf("forge not healthy at %s within %s", base, timeout)
+}
+
+// Repo is a minimal Forgejo repo representation.
+type Repo struct {
+	FullName      string `json:"full_name"`
+	CloneURL      string `json:"clone_url"`
+	DefaultBranch string `json:"default_branch"`
+	Empty         bool   `json:"empty"`
+}
+
+// CreateRepo creates a repo under the authenticated user (idempotent: returns existing on 409).
+func (c *Client) CreateRepo(name, defaultBranch string, autoInit bool) (*Repo, error) {
+	resp, err := c.do("POST", "/api/v1/user/repos", map[string]any{
+		"name": name, "private": false, "auto_init": autoInit, "default_branch": defaultBranch,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == 201 {
+		var r Repo
+		json.Unmarshal(b, &r)
+		return &r, nil
+	}
+	if resp.StatusCode == 409 {
+		return c.GetRepo(c.authUser(), name)
+	}
+	return nil, fmt.Errorf("create repo %s: %d %s", name, resp.StatusCode, string(b))
+}
+
+// GetRepoOK reports whether the token authenticates (GET /api/v1/user == 200).
+func (c *Client) GetRepoOK() bool {
+	resp, err := c.do("GET", "/api/v1/user", nil)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == 200
+}
+
+func (c *Client) authUser() string {
+	resp, err := c.do("GET", "/api/v1/user", nil)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var u struct {
+		Login string `json:"login"`
+	}
+	json.NewDecoder(resp.Body).Decode(&u)
+	return u.Login
+}
+
+func (c *Client) GetRepo(owner, name string) (*Repo, error) {
+	resp, err := c.do("GET", "/api/v1/repos/"+owner+"/"+name, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("get repo: %d", resp.StatusCode)
+	}
+	var r Repo
+	json.NewDecoder(resp.Body).Decode(&r)
+	return &r, nil
+}
+
+// ActionTask is one workflow run as seen by the actions/tasks API.
+type ActionTask struct {
+	RunNumber  int    `json:"run_number"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	HeadBranch string `json:"head_branch"`
+	HeadSHA    string `json:"head_sha"`
+	WorkflowID string `json:"workflow_id"`
+}
+
+// LatestTaskFor returns the most recent action task for a branch (or overall if branch == "").
+func (c *Client) Tasks(owner, repo string) ([]ActionTask, error) {
+	resp, err := c.do("GET", fmt.Sprintf("/api/v1/repos/%s/%s/actions/tasks", owner, repo), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("tasks: %d %s", resp.StatusCode, string(b))
+	}
+	var out struct {
+		Runs []ActionTask `json:"workflow_runs"`
+	}
+	json.NewDecoder(resp.Body).Decode(&out)
+	return out.Runs, nil
+}
+
+// WaitRunComplete polls until the latest run for headSHA reaches a terminal status, returning
+// whether it succeeded and the elapsed time. The Forgejo tasks API encodes a finished-OK run as
+// status "success"; a finished-failed run as status "failure"; in-flight as "running"/"waiting".
+func (c *Client) WaitRunComplete(owner, repo, headSHA string, timeout time.Duration) (ok bool, elapsed time.Duration, status string, err error) {
+	start := time.Now()
+	deadline := start.Add(timeout)
+	terminal := map[string]bool{"success": true, "failure": true, "cancelled": true, "skipped": true}
+	for time.Now().Before(deadline) {
+		tasks, e := c.Tasks(owner, repo)
+		if e == nil {
+			for _, t := range tasks {
+				if headSHA == "" || strings.HasPrefix(t.HeadSHA, headSHA) || strings.HasPrefix(headSHA, t.HeadSHA) {
+					if terminal[t.Status] {
+						return t.Status == "success", time.Since(start), t.Status, nil
+					}
+					break
+				}
+			}
+		}
+		time.Sleep(1 * time.Second)
+	}
+	return false, time.Since(start), "timeout", fmt.Errorf("run for %s did not complete within %s", headSHA, timeout)
+}
+
+// PullRequest is a minimal PR representation.
+type PullRequest struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	State  string `json:"state"`
+	URL    string `json:"html_url"`
+}
+
+// CreatePR opens a pull request (used for the local-Forgejo upstream path).
+func (c *Client) CreatePR(owner, repo, head, base, title, body string) (*PullRequest, error) {
+	resp, err := c.do("POST", fmt.Sprintf("/api/v1/repos/%s/%s/pulls", owner, repo), map[string]any{
+		"head": head, "base": base, "title": title, "body": body,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == 201 {
+		var pr PullRequest
+		json.Unmarshal(b, &pr)
+		return &pr, nil
+	}
+	return nil, fmt.Errorf("create PR: %d %s", resp.StatusCode, string(b))
+}
+
+// Comment posts an issue/PR comment (review handoff, AC-3).
+func (c *Client) Comment(owner, repo string, index int, body string) error {
+	resp, err := c.do("POST", fmt.Sprintf("/api/v1/repos/%s/%s/issues/%d/comments", owner, repo, index), map[string]any{"body": body})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 201 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("comment: %d %s", resp.StatusCode, string(b))
+	}
+	return nil
+}
+
+// Credentials persisted at ~/.sandforge/<project>/credentials (0600).
+type Credentials struct {
+	URL      string `json:"url"`
+	User     string `json:"user"`
+	Password string `json:"password"`
+	Token    string `json:"token"`
+}
+
+func LoadCredentials(stateDir string) (*Credentials, error) {
+	b, err := os.ReadFile(filepath.Join(stateDir, "credentials"))
+	if err != nil {
+		return nil, err
+	}
+	var cr Credentials
+	if err := json.Unmarshal(b, &cr); err != nil {
+		return nil, err
+	}
+	return &cr, nil
+}
+
+func SaveCredentials(stateDir string, cr *Credentials) error {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(cr, "", "  ")
+	return os.WriteFile(filepath.Join(stateDir, "credentials"), b, 0o600)
+}

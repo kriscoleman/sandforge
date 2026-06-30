@@ -1,0 +1,14 @@
+# Sandforge build + runtime artifacts
+/bin/
+deploy/control-plane/runner/
+deploy/control-plane/.env
+
+# Tasks app build artifacts
+deploy/tasks-app/frontend/node_modules/
+deploy/tasks-app/frontend/dist/
+deploy/tasks-app/e2e/node_modules/
+deploy/tasks-app/e2e/test-results/
+deploy/tasks-app/e2e/playwright-report/
+
+# Local scratch
+*.log

@@ -1,0 +1,367 @@
+// Package app wires Sandforge's commands together: the control-plane bootstrap and the
+// inner-loop / curation pipeline. It is a thin orchestrator over docker, git and the Forgejo API.
+package app
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"sandforge/internal/compose"
+	"sandforge/internal/config"
+	"sandforge/internal/forge"
+	"sandforge/internal/logx"
+)
+
+// App holds resolved config + dependencies for a single CLI invocation.
+type App struct {
+	Cfg         *config.Config
+	Log         *logx.Logger
+	ComposeFile string // control-plane compose path
+	Client      *forge.Client
+	Creds       *forge.Credentials
+}
+
+// New constructs an App, locating the repo root (where deploy/ assets live).
+func New(quiet bool) (*App, error) {
+	root, err := findRepoRoot()
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := config.Load(root)
+	if err != nil {
+		return nil, err
+	}
+	cfg.RepoRoot = root
+	a := &App{
+		Cfg:         cfg,
+		Log:         logx.New(root, quiet),
+		ComposeFile: filepath.Join(root, "deploy", "control-plane", "control-plane.compose.yml"),
+	}
+	if cr, err := forge.LoadCredentials(cfg.StateDir); err == nil {
+		a.Creds = cr
+		a.Client = forge.NewClient(cr.URL, cr.Token)
+	}
+	return a, nil
+}
+
+// findRepoRoot walks up from cwd until it finds go.mod + deploy/control-plane.
+func findRepoRoot() (string, error) {
+	if v := os.Getenv("SANDFORGE_HOME"); v != "" {
+		return v, nil
+	}
+	dir, _ := os.Getwd()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			if _, err := os.Stat(filepath.Join(dir, "deploy", "control-plane")); err == nil {
+				return dir, nil
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("could not locate sandforge repo root (no go.mod + deploy/); set SANDFORGE_HOME")
+		}
+		dir = parent
+	}
+}
+
+var hex40 = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
+
+// ----- init / bootstrap (design §14) -------------------------------------------------------
+
+// Init brings up the control-plane stack and seeds it, idempotently/resumably.
+func (a *App) Init() error {
+	if err := compose.MustDocker(); err != nil {
+		return err
+	}
+	env := a.Cfg.ComposeEnv()
+	if err := os.MkdirAll(filepath.Join(a.Cfg.StateDir, "runner"), 0o700); err != nil {
+		return err
+	}
+
+	a.Log.Step("init: ensuring CI job image %s", a.Cfg.Images.CI)
+	if err := a.ensureCIImage(); err != nil {
+		return err
+	}
+
+	a.Log.Step("init: bringing up control plane (postgres + forgejo + lb)")
+	if out, err := compose.Compose(env, a.ComposeFile, "up", "-d", "--wait", "postgres", "forgejo", "lb"); err != nil {
+		return fmt.Errorf("compose up control plane: %w\n%s", err, out)
+	}
+
+	a.Log.Step("init: health-gating forge at %s", a.Cfg.CloneURL())
+	if err := forge.WaitHealthy(a.Cfg.CloneURL(), 90*time.Second); err != nil {
+		return err
+	}
+	a.Log.Event("health", "forge healthy", map[string]any{"url": a.Cfg.CloneURL()})
+
+	a.Log.Step("init: seeding admin user (idempotent)")
+	if err := a.ensureAdmin(env); err != nil {
+		return err
+	}
+
+	a.Log.Step("init: ensuring API token")
+	if err := a.ensureToken(env); err != nil {
+		return err
+	}
+
+	a.Log.Step("init: registering act_runner (chicken-and-egg sequenced)")
+	if err := a.ensureRunner(env); err != nil {
+		return err
+	}
+
+	a.Log.Step("init: starting warm runner")
+	if out, err := compose.Compose(env, a.ComposeFile, "up", "-d", "act_runner"); err != nil {
+		return fmt.Errorf("compose up runner: %w\n%s", err, out)
+	}
+	if err := a.waitRunnerOnline(env, 60*time.Second); err != nil {
+		return err
+	}
+
+	a.Log.Decision("D-INIT", "Control plane up and runner online", "bootstrap completed idempotently", "design.md#14")
+	a.Log.Infof("\n  Sandforge is up.\n    forge:  %s\n    login:  %s / %s\n    token:  %s…\n",
+		a.Cfg.CloneURL(), a.Creds.User, a.Creds.Password, safePrefix(a.Creds.Token))
+	return nil
+}
+
+func safePrefix(s string) string {
+	if len(s) > 8 {
+		return s[:8]
+	}
+	return s
+}
+
+func (a *App) ensureCIImage() error {
+	if compose.ImagePresent(a.Cfg.Images.CI) {
+		return nil
+	}
+	a.Log.Infof("  building %s (one-time) …", a.Cfg.Images.CI)
+	ctx := filepath.Join(a.Cfg.RepoRoot, "deploy", "ci-image")
+	return compose.RunStream(os.Environ(), "docker", "build", "-t", a.Cfg.Images.CI, ctx)
+}
+
+func (a *App) ensureAdmin(env []string) error {
+	out, err := compose.ExecUser(env, a.ComposeFile, "forgejo", "git",
+		"forgejo", "admin", "user", "create",
+		"--admin", "--username", a.Cfg.Admin.User, "--password", a.Cfg.Admin.Password,
+		"--email", a.Cfg.Admin.Email, "--must-change-password=false")
+	if err != nil && !strings.Contains(out, "already exists") && !strings.Contains(out, "user already exists") {
+		// "already exists" is success for idempotency
+		if !strings.Contains(strings.ToLower(out), "already") {
+			return fmt.Errorf("admin create: %w\n%s", err, out)
+		}
+	}
+	return nil
+}
+
+func (a *App) ensureToken(env []string) error {
+	if a.Creds != nil && a.Creds.Token != "" {
+		a.Client = forge.NewClient(a.Creds.URL, a.Creds.Token)
+		// verify still valid
+		if a.Client.GetRepoOK() {
+			return nil
+		}
+	}
+	name := "sandforge-cli"
+	out, err := compose.ExecUser(env, a.ComposeFile, "forgejo", "git",
+		"forgejo", "admin", "user", "generate-access-token",
+		"--username", a.Cfg.Admin.User, "--scopes", "all", "--token-name", name, "--raw")
+	tok := hex40.FindString(out)
+	if tok == "" {
+		// duplicate name or non-raw output: retry with a unique name
+		name = fmt.Sprintf("sandforge-cli-%d", time.Now().UnixNano())
+		out, err = compose.ExecUser(env, a.ComposeFile, "forgejo", "git",
+			"forgejo", "admin", "user", "generate-access-token",
+			"--username", a.Cfg.Admin.User, "--scopes", "all", "--token-name", name, "--raw")
+		tok = hex40.FindString(out)
+	}
+	if tok == "" {
+		return fmt.Errorf("could not obtain API token: %v\n%s", err, out)
+	}
+	a.Creds = &forge.Credentials{
+		URL: a.Cfg.CloneURL(), User: a.Cfg.Admin.User, Password: a.Cfg.Admin.Password, Token: tok,
+	}
+	if err := forge.SaveCredentials(a.Cfg.StateDir, a.Creds); err != nil {
+		return err
+	}
+	a.Client = forge.NewClient(a.Creds.URL, a.Creds.Token)
+	return nil
+}
+
+func (a *App) ensureRunner(env []string) error {
+	runnerDir := filepath.Join(a.Cfg.StateDir, "runner")
+	if _, err := os.Stat(filepath.Join(runnerDir, ".runner")); err == nil {
+		return nil // already registered
+	}
+	// 1. mint a runner registration token from forgejo
+	out, err := compose.ExecUser(env, a.ComposeFile, "forgejo", "git",
+		"forgejo", "actions", "generate-runner-token")
+	tok := strings.TrimSpace(lastLine(out))
+	if err != nil || len(tok) < 30 {
+		return fmt.Errorf("generate runner token: %w\n%s", err, out)
+	}
+	// 2. write config.yml
+	cfgPath := filepath.Join(runnerDir, "config.yml")
+	if err := os.WriteFile(cfgPath, []byte(runnerConfigYAML(a.Cfg)), 0o644); err != nil {
+		return err
+	}
+	// 3. register via a one-shot runner container on the compose network
+	regArgs := []string{
+		"run", "--rm", "--network", a.Cfg.Network,
+		"-v", runnerDir + ":/data", "-w", "/data",
+		"--entrypoint", "forgejo-runner", a.Cfg.Images.Runner,
+		"register", "--no-interactive",
+		"--instance", "http://forgejo:3000",
+		"--token", tok, "--name", a.Cfg.Project + "-runner",
+		"--labels", a.Cfg.CILabel(),
+		"--config", "/data/config.yml",
+	}
+	if out, err := compose.Run(os.Environ(), "docker", regArgs...); err != nil {
+		return fmt.Errorf("runner register: %w\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(runnerDir, ".runner")); err != nil {
+		return fmt.Errorf("runner registration did not produce .runner")
+	}
+	return nil
+}
+
+func (a *App) waitRunnerOnline(env []string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		out, _ := compose.Compose(env, a.ComposeFile, "logs", "--no-color", "--tail", "40", "act_runner")
+		if strings.Contains(out, "declared successfully") || strings.Contains(out, "Runner registered successfully") {
+			a.Log.Event("runner", "online", nil)
+			return nil
+		}
+		time.Sleep(1 * time.Second)
+	}
+	return fmt.Errorf("runner did not come online within %s", timeout)
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	return lines[len(lines)-1]
+}
+
+// runnerConfigYAML renders the act_runner config: job containers attach to the compose network
+// (so they resolve `forgejo`) and ubuntu-latest maps to the warm Sandforge CI image (D-009).
+func runnerConfigYAML(c *config.Config) string {
+	return fmt.Sprintf(`log:
+  level: info
+runner:
+  file: .runner
+  capacity: 4
+  timeout: 3h
+  fetch_timeout: 5s
+  fetch_interval: 2s
+  labels:
+    - "%s"
+cache:
+  enabled: true
+container:
+  network: "%s"
+  privileged: false
+  valid_volumes: []
+  force_pull: false
+host:
+  workdir_parent: ""
+`, c.CILabel(), c.Network)
+}
+
+// ----- down / reset / status / logs --------------------------------------------------------
+
+// Down tears down the control-plane stack (optionally keeping volumes).
+func (a *App) Down(keepVolumes bool) error {
+	env := a.Cfg.ComposeEnv()
+	args := []string{"down"}
+	if !keepVolumes {
+		args = append(args, "-v")
+	}
+	a.Log.Step("down: tearing down control plane (keepVolumes=%v)", keepVolumes)
+	out, err := compose.Compose(env, a.ComposeFile, args...)
+	if err != nil {
+		return fmt.Errorf("%w\n%s", err, out)
+	}
+	// also remove any orphaned job containers
+	a.cleanupJobContainers()
+	return nil
+}
+
+func (a *App) cleanupJobContainers() {
+	out, _ := compose.Run(os.Environ(), "docker", "ps", "-aq", "--filter", "name=FORGEJO-ACTIONS")
+	for _, id := range strings.Fields(out) {
+		compose.Run(os.Environ(), "docker", "rm", "-f", id)
+	}
+}
+
+// Reset wipes sandbox state (whole instance) and credentials.
+func (a *App) Reset() error {
+	if err := a.Down(false); err != nil {
+		return err
+	}
+	a.Log.Step("reset: wiping state dir %s", a.Cfg.StateDir)
+	if err := os.RemoveAll(a.Cfg.StateDir); err != nil {
+		return err
+	}
+	a.Log.Decision("D-RESET", "Wiped instance state + rotated credentials", "user-requested reset", "design.md#12")
+	return nil
+}
+
+// Status prints a one-screen summary (design §12).
+func (a *App) Status() error {
+	env := a.Cfg.ComposeEnv()
+	fmt.Printf("Sandforge instance: %s\n", a.Cfg.Project)
+	fmt.Printf("  forge URL:   %s\n", a.Cfg.CloneURL())
+	ps, _ := compose.Compose(env, a.ComposeFile, "ps", "--format", "table {{.Service}}\t{{.Status}}")
+	fmt.Printf("  control plane:\n")
+	for _, l := range strings.Split(strings.TrimSpace(ps), "\n") {
+		fmt.Printf("    %s\n", l)
+	}
+	if a.Client != nil {
+		fmt.Printf("  health:      %s\n", healthString(a.Cfg.CloneURL()))
+	}
+	return nil
+}
+
+func healthString(url string) string {
+	if err := forge.WaitHealthy(url, 2*time.Second); err == nil {
+		return "pass"
+	}
+	return "unreachable"
+}
+
+// Logs tails control-plane (or a specific service) logs.
+func (a *App) Logs(service string, follow bool) error {
+	env := a.Cfg.ComposeEnv()
+	args := []string{"logs", "--tail", "100"}
+	if follow {
+		args = append(args, "-f")
+	}
+	if service != "" {
+		args = append(args, service)
+	}
+	return compose.ComposeStream(env, a.ComposeFile, args...)
+}
+
+// gitEnv returns env for git operations with the forge token embedded auth helper disabled.
+func (a *App) authedRepoURL(repo string) string {
+	return fmt.Sprintf("http://%s:%s@127.0.0.1:%d/%s/%s.git",
+		a.Cfg.Admin.User, a.Creds.Token, a.Cfg.HTTPPort, a.Cfg.Admin.Org, repo)
+}
+
+// runGit runs a git command in dir, returning combined output.
+func runGit(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=sandforge", "GIT_AUTHOR_EMAIL=agent@sandforge.local",
+		"GIT_COMMITTER_NAME=sandforge", "GIT_COMMITTER_EMAIL=agent@sandforge.local",
+	)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
