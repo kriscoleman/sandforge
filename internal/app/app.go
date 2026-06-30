@@ -251,7 +251,10 @@ func ciContextHash(ctxDir string) string {
 			return ""
 		}
 		rel, _ := filepath.Rel(ctxDir, f)
-		fmt.Fprintf(h, "%s\x00", rel)
+		// Length-delimit each file's bytes so the encoding is unambiguous — otherwise different
+		// file sets/contents could hash to the same byte stream and a changed Dockerfile would be
+		// wrongly treated as "not stale". (Same framing as assetsHash.)
+		fmt.Fprintf(h, "%s\x00%d\x00", rel, len(b))
 		h.Write(b)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
