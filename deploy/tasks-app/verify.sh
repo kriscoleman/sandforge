@@ -25,6 +25,26 @@ compose() { docker compose -p "$TASKS_PROJECT" -f "$COMPOSE" "$@"; }
 log()  { printf '  %s\n' "$*" >&2; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; return 1; }
 
+# ensure_npm <dir> — install node deps idempotently (only if node_modules is missing). Prefer the
+# reproducible `npm ci`; fall back to `npm install` if there is no lockfile. All chatter -> stderr
+# so it never pollutes a criterion's captured stdout.
+ensure_npm() {
+  local dir="$1"
+  [ -d "$dir" ] || { fail "missing dir $dir"; return 1; }
+  if [ -d "$dir/node_modules" ]; then return 0; fi
+  log "installing npm deps in $dir (one-time) ..."
+  ( cd "$dir" && { npm ci --no-audit --no-fund || npm install --no-audit --no-fund; } ) >&2 \
+    || { fail "npm install failed in $dir"; return 1; }
+}
+
+# ensure_playwright_browsers — install the Chromium browser Playwright needs (idempotent; a second
+# call is a fast no-op once the browser is cached under ~/.cache/ms-playwright).
+ensure_playwright_browsers() {
+  log "ensuring Playwright Chromium is installed ..."
+  ( cd e2e && npx --yes playwright install chromium ) >&2 \
+    || { fail "playwright browser install failed"; return 1; }
+}
+
 # --- helpers ---------------------------------------------------------------
 
 # create_task <title> -> prints the created id (and asserts 201 + non-empty id)
@@ -121,17 +141,23 @@ sc_5() {
 
 sc_6() {
   # Playwright: list populated through the LB.
+  ensure_npm e2e || return 1
+  ensure_playwright_browsers || return 1
   ( cd e2e && E2E_BASE_URL="$BASE_URL" npx playwright test -g "SC-6" )
 }
 
 sc_7() {
   # Playwright: create-in-UI appears.
+  ensure_npm e2e || return 1
+  ensure_playwright_browsers || return 1
   ( cd e2e && E2E_BASE_URL="$BASE_URL" npx playwright test -g "SC-7" )
 }
 
 sc_8() {
   # Unit tests: backend + frontend. No running stack required.
-  ( cd backend && go test ./... ) || { fail "go test failed"; return 1; }
+  # Backend is pure Go (CGO off → hermetic, no C toolchain).
+  ( cd backend && CGO_ENABLED=0 go test ./... ) || { fail "go test failed"; return 1; }
+  ensure_npm frontend || return 1
   ( cd frontend && npm test -- --run ) || { fail "frontend tests failed"; return 1; }
 }
 

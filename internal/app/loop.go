@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,7 +178,10 @@ type GraduateResult struct {
 
 // Graduate rebases onto fresh upstream, spins the deploy-target stack, runs PRD validation against
 // it, tears it down, and (on pass) assembles the curated squash commit + PR body (design §6/§7).
-func (a *App) Graduate(name, branch string, prdPath string, onlySCs []string) (*GraduateResult, error) {
+func (a *App) Graduate(name, branch string, prdPath string, onlySCs, skipSCs []string) (*GraduateResult, error) {
+	if prdPath == "" {
+		prdPath = a.resolvePRDPath()
+	}
 	m, err := a.loadMeta(name)
 	if err != nil {
 		return nil, fmt.Errorf("load meta (import first?): %w", err)
@@ -208,7 +212,17 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs []string) (*
 	// 2. spin the deploy-target stack on demand (design §6)
 	dtDir := filepath.Join(a.Cfg.RepoRoot, "deploy", "tasks-app")
 	dtCompose := filepath.Join(dtDir, "deploy-target.compose.yml")
-	lbPort := envOr("TASKS_LB_PORT", "8088")
+	// The deploy-target LB port is ephemeral (the stack is spun on demand and torn down). A fixed
+	// 8088 collides with whatever else the developer is running on their daily-driver Docker host,
+	// so default to an OS-assigned free port; an explicit TASKS_LB_PORT still wins.
+	lbPort := os.Getenv("TASKS_LB_PORT")
+	if lbPort == "" {
+		p, err := freeTCPPort()
+		if err != nil {
+			return nil, fmt.Errorf("graduate: could not find a free port for the deploy-target LB: %w", err)
+		}
+		lbPort = p
+	}
 	dtProject := a.Cfg.Project + "-tasks"
 	dtEnv := append(os.Environ(),
 		"TASKS_PROJECT="+dtProject, "TASKS_LB_PORT="+lbPort)
@@ -234,6 +248,7 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs []string) (*
 		VerifyScript: filepath.Join(dtDir, "verify.sh"),
 		WorkDir:      dtDir,
 		Only:         onlySCs,
+		Skip:         skipSCs,
 		Env: append(dtEnv,
 			"BASE_URL=http://127.0.0.1:"+lbPort,
 			"COMPOSE="+dtCompose,
@@ -365,9 +380,19 @@ func (a *App) Upstream(name string, gr *GraduateResult) (*forge.PullRequest, err
 	return pr, nil
 }
 
-func envOr(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
+// freeTCPPort asks the OS for an unused TCP port on the loopback interface and returns it as a
+// string. There is an inherent race (the port could be taken before compose binds it), but the
+// window is tiny and far safer than a hardcoded port that clashes with the developer's other
+// services — the exact failure that broke graduate on a busy Docker host.
+func freeTCPPort() (string, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
 	}
-	return def
+	defer l.Close()
+	_, port, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		return "", err
+	}
+	return port, nil
 }

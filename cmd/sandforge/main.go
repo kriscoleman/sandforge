@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"sandforge/internal/app"
 )
@@ -70,8 +69,7 @@ func main() {
 		if len(args) < 2 {
 			die(fmt.Errorf("usage: sandforge graduate <repo> <branch>"))
 		}
-		prdPath := filepath.Join(a.Cfg.RepoRoot, "prd.md")
-		gr, err := a.Graduate(args[0], args[1], prdPath, nil)
+		gr, err := a.Graduate(args[0], args[1], "", nil, nil)
 		if err != nil {
 			die(err)
 		}

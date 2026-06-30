@@ -91,6 +91,20 @@ func (c *Client) CreateRepo(name, defaultBranch string, autoInit bool) (*Repo, e
 	return nil, fmt.Errorf("create repo %s: %d %s", name, resp.StatusCode, string(b))
 }
 
+// DeleteRepo removes a repo under the given owner (idempotent: a 404 is treated as success).
+func (c *Client) DeleteRepo(owner, name string) error {
+	resp, err := c.do("DELETE", "/api/v1/repos/"+owner+"/"+name, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 204 || resp.StatusCode == 404 {
+		return nil
+	}
+	b, _ := io.ReadAll(resp.Body)
+	return fmt.Errorf("delete repo %s/%s: %d %s", owner, name, resp.StatusCode, string(b))
+}
+
 // GetRepoOK reports whether the token authenticates (GET /api/v1/user == 200).
 func (c *Client) GetRepoOK() bool {
 	resp, err := c.do("GET", "/api/v1/user", nil)

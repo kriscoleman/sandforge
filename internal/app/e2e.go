@@ -162,13 +162,14 @@ func (a *App) E2E(playwright bool) (bool, error) {
 
 	// 8. graduate: deploy-target spin + PRD validation (AC-7/AC-8, SC-*)
 	a.Log.Step("e2e: graduate (deploy-target + PRD validation)")
-	prdPath := filepath.Join(a.Cfg.RepoRoot, "prd.md")
-	var only []string
+	prdPath := a.resolvePRDPath()
+	var skip []string
 	if !playwright {
-		// skip the browser SCs if Playwright disabled
-		only = nil // verify.sh handles skip; we instead pass all and let SC-6/7 be excluded below
+		// --no-playwright: genuinely exclude the browser criteria (they are marked skipped in the
+		// report, not silently passed). They stay staging-main gates when Playwright IS enabled.
+		skip = []string{"SC-6", "SC-7"}
 	}
-	gr, gerr := a.Graduate(name, "main", prdPath, only)
+	gr, gerr := a.Graduate(name, "main", prdPath, nil, skip)
 	if gerr != nil {
 		add("AC-8", "Full e2e vs running deploy-target", "FAIL", gerr.Error())
 		add("AC-7", "PRD machine-checked", "FAIL", gerr.Error())
@@ -249,6 +250,21 @@ func (a *App) E2E(playwright bool) (bool, error) {
 	// report
 	ok := a.report(results, time.Since(t0))
 	return ok, nil
+}
+
+// resolvePRDPath finds prd.md whether it lives in docs/ (current layout) or at the repo root
+// (legacy). Returns the first that exists; falls back to docs/prd.md so the error message points
+// at the canonical location.
+func (a *App) resolvePRDPath() string {
+	for _, p := range []string{
+		filepath.Join(a.Cfg.RepoRoot, "docs", "prd.md"),
+		filepath.Join(a.Cfg.RepoRoot, "prd.md"),
+	} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return filepath.Join(a.Cfg.RepoRoot, "docs", "prd.md")
 }
 
 func okfail(b bool) string {

@@ -93,7 +93,7 @@ services:
       DOCKER_HOST: unix:///var/run/docker.sock
       DOCKER_API_VERSION: "${SANDFORGE_DOCKER_API:-1.44}"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ${SANDFORGE_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
       - ${SANDFORGE_RUNNER_DIR:-./runner}:/data
     # The runner is registered + started by the CLI's bootstrap (design §14): it writes
     # /data/.runner + /data/config.yml then runs `act_runner daemon`. entrypoint overridden:

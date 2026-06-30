@@ -114,12 +114,31 @@ func (a *App) Init() error {
 		return err
 	}
 
-	a.Log.Step("init: starting warm runner")
+	a.Log.Step("init: detecting docker socket gid (in-container probe)")
+	gid, err := config.DetectDockerGID(a.Cfg.Images.Runner, a.Cfg.DockerSocket)
+	if err != nil {
+		return fmt.Errorf("init: %w\n  the act_runner needs group access to the docker socket; without "+
+			"the correct gid it crash-loops on 'permission denied'. fix docker access and retry", err)
+	}
+	a.Cfg.DockerGID = gid
+	a.Log.Event("docker", "socket gid detected", map[string]any{"gid": gid, "socket": a.Cfg.DockerSocketOrDefault()})
+	env = a.Cfg.ComposeEnv() // re-render env now that DockerGID is set
+
+	a.Log.Step("init: starting warm runner (docker gid=%s)", gid)
 	if out, err := compose.Compose(env, a.ComposeFile, "up", "-d", "act_runner"); err != nil {
 		return fmt.Errorf("compose up runner: %w\n%s", err, out)
 	}
 	if err := a.waitRunnerOnline(env, 60*time.Second); err != nil {
 		return err
+	}
+
+	// Warm the runner so the FIRST real user push is fast (goal.md AC-1/AC-2). The one-time cost of
+	// a cold loop is fetching the `actions/checkout` action (~10-12s) and the initial job-container
+	// create — both excluded from the loop-time contract ("startup is a one-time, excluded cost").
+	// Best-effort: a warmup hiccup must not fail init.
+	a.Log.Step("init: warming the runner (priming the actions cache; one-time, excluded from loop time)")
+	if err := a.warmupRunner(); err != nil {
+		a.Log.Event("warmup", "skipped", map[string]any{"reason": err.Error()})
 	}
 
 	a.Log.Decision("D-INIT", "Control plane up and runner online", "bootstrap completed idempotently", "design.md#14")
@@ -229,17 +248,131 @@ func (a *App) ensureRunner(env []string) error {
 	return nil
 }
 
+// waitRunnerOnline blocks until the act_runner daemon is genuinely connected to Forgejo, or fails
+// LOUD. Readiness is the positive daemon signal in the container's own logs; failure is detected
+// fast (a crash-looping container) and reported with the real underlying error — never the old
+// silent "did not come online" with no cause.
 func (a *App) waitRunnerOnline(env []string, timeout time.Duration) error {
+	container := a.Cfg.Project + "-act_runner-1"
 	deadline := time.Now().Add(timeout)
+	// Positive signals forgejo-runner emits once the daemon has connected to the Forgejo instance.
+	online := []string{"declared successfully", "poller", "Successfully pinged the Forgejo instance server", "is online"}
 	for time.Now().Before(deadline) {
-		out, _ := compose.Compose(env, a.ComposeFile, "logs", "--no-color", "--tail", "40", "act_runner")
-		if strings.Contains(out, "declared successfully") || strings.Contains(out, "Runner registered successfully") {
-			a.Log.Event("runner", "online", nil)
+		// Fail fast on a crash-loop: a restarting container will never come online, and the real
+		// cause (e.g. socket permission denied) is in its logs — surface it instead of waiting out
+		// the whole timeout with a generic message.
+		if rc, restarting := a.containerRestartState(container); restarting || rc >= 3 {
+			return a.runnerFailure(env, container, fmt.Sprintf(
+				"act_runner is crash-looping (restarting=%v, restartCount=%d) — it is not staying up", restarting, rc))
+		}
+		out, _ := compose.Compose(env, a.ComposeFile, "logs", "--no-color", "--tail", "60", "act_runner")
+		// Require the container to be Up AND a positive daemon signal AND no fatal error line —
+		// "Starting runner daemon" alone is printed even right before the socket-permission crash,
+		// so it only counts when the container is actually staying up.
+		if a.containerUp(container) && containsAny(out, online) && !strings.Contains(out, "cannot ping the docker daemon") {
+			a.Log.Event("runner", "online", map[string]any{"gid": a.Cfg.DockerGID})
 			return nil
 		}
 		time.Sleep(1 * time.Second)
 	}
-	return fmt.Errorf("runner did not come online within %s", timeout)
+	return a.runnerFailure(env, container, fmt.Sprintf("runner did not come online within %s", timeout))
+}
+
+func containsAny(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// runnerFailure builds a rich, actionable error: the symptom + the GID we injected + the last log
+// lines from the runner container (where the real cause — e.g. socket permission denied — lives).
+func (a *App) runnerFailure(env []string, container, symptom string) error {
+	logs, _ := compose.Compose(env, a.ComposeFile, "logs", "--no-color", "--tail", "15", "act_runner")
+	logs = strings.TrimSpace(logs)
+	if logs == "" {
+		logs = "(no logs captured from " + container + ")"
+	}
+	return fmt.Errorf("%s\n  injected docker socket gid: %s (socket %s)\n  --- last act_runner logs ---\n%s\n  --- end logs ---\n  hint: 'permission denied ... docker.sock' means the gid is wrong for this host",
+		symptom, a.Cfg.DockerGID, a.Cfg.DockerSocketOrDefault(), indent(logs, "    "))
+}
+
+func indent(s, pad string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = pad + l
+	}
+	return strings.Join(lines, "\n")
+}
+
+// containerRestartState returns the container's RestartCount and whether it is currently Restarting.
+func (a *App) containerRestartState(container string) (int, bool) {
+	out, err := compose.Run(os.Environ(), "docker", "inspect", "--format",
+		"{{.RestartCount}} {{.State.Restarting}}", container)
+	if err != nil {
+		return 0, false
+	}
+	var rc int
+	var restarting bool
+	fmt.Sscanf(strings.TrimSpace(out), "%d %t", &rc, &restarting)
+	return rc, restarting
+}
+
+// containerUp reports whether the container's State.Running is true.
+func (a *App) containerUp(container string) bool {
+	out, err := compose.Run(os.Environ(), "docker", "inspect", "--format", "{{.State.Running}}", container)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(out) == "true"
+}
+
+// warmupRunner pushes a tiny throwaway workflow that uses actions/checkout, so the action is
+// fetched+cached and the first job container is created once — making the first *real* user loop
+// warm. The repo is deleted afterwards. Best-effort and bounded; never fatal to init.
+func (a *App) warmupRunner() error {
+	if a.Client == nil {
+		return fmt.Errorf("no forge client")
+	}
+	const name = "_sandforge_warmup"
+	if _, err := a.Client.CreateRepo(name, "main", true); err != nil {
+		return fmt.Errorf("create warmup repo: %w", err)
+	}
+	defer func() { _ = a.Client.DeleteRepo(a.Cfg.Admin.Org, name) }()
+
+	tmp, err := os.MkdirTemp("", "sf-warmup-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	url := a.authedRepoURL(name)
+	if out, err := runGit(tmp, "clone", url, "r"); err != nil {
+		return fmt.Errorf("clone warmup: %w\n%s", err, out)
+	}
+	wd := filepath.Join(tmp, "r")
+	wf := filepath.Join(wd, ".github", "workflows", "warmup.yml")
+	if err := os.MkdirAll(filepath.Dir(wf), 0o755); err != nil {
+		return err
+	}
+	content := "name: warmup\non: [push]\njobs:\n  warm:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: echo warm\n"
+	if err := os.WriteFile(wf, []byte(content), 0o644); err != nil {
+		return err
+	}
+	runGit(wd, "add", "-A")
+	if out, err := runGit(wd, "commit", "-m", "warmup"); err != nil {
+		return fmt.Errorf("commit warmup: %w\n%s", err, out)
+	}
+	shaOut, _ := runGit(wd, "rev-parse", "HEAD")
+	head := strings.TrimSpace(shaOut)
+	if out, err := runGit(wd, "push", "origin", "HEAD:main"); err != nil {
+		return fmt.Errorf("push warmup: %w\n%s", err, out)
+	}
+	// Wait for the warmup run to finish (pass or fail — we only care that the cache is primed).
+	ok, elapsed, status, _ := a.Client.WaitRunComplete(a.Cfg.Admin.Org, name, head, 90*time.Second)
+	a.Log.Event("warmup", "done", map[string]any{"green": ok, "status": status, "elapsed_s": elapsed.Seconds()})
+	return nil
 }
 
 func lastLine(s string) string {

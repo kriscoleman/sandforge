@@ -40,10 +40,19 @@ type Config struct {
 	Ephemeral bool `yaml:"ephemeral"` // anonymous volumes, nuked on down (design §10)
 
 	// Derived / runtime (not usually in yaml):
-	DockerGID    string `yaml:"docker_gid"`     // gid of /var/run/docker.sock (detected)
+	DockerGID    string `yaml:"docker_gid"`     // gid of the docker socket as a container sees it (detected)
+	DockerSocket string `yaml:"docker_socket"`  // host path to the docker socket (default /var/run/docker.sock)
 	RunnerVer    string `yaml:"-"`
 	StateDir     string `yaml:"-"` // ~/.sandforge/<project>
 	RepoRoot     string `yaml:"-"` // sandforge source root (for embedded deploy assets)
+}
+
+// DockerSocketOrDefault returns the configured docker socket path or the conventional default.
+func (c *Config) DockerSocketOrDefault() string {
+	if c.DockerSocket != "" {
+		return c.DockerSocket
+	}
+	return "/var/run/docker.sock"
 }
 
 // CILabel is the act_runner label mapping ubuntu-latest -> our CI image.
@@ -105,23 +114,73 @@ func Load(repoRoot string) (*Config, error) {
 	if os.Getenv("SANDFORGE_EPHEMERAL") == "1" {
 		c.Ephemeral = true
 	}
+	if v := os.Getenv("SANDFORGE_DOCKER_SOCKET"); v != "" {
+		c.DockerSocket = v
+	}
 	// network defaults off project name if customized
 	if c.Network == "sandforge-net" && c.Project != "sandforge" {
 		c.Network = c.Project + "-net"
 	}
-	c.DockerGID = detectDockerGID()
+	// DockerGID is detected lazily (DetectDockerGID) right before the runner starts — it requires
+	// docker and the only correct vantage point is INSIDE a container, so it cannot be a cheap
+	// host stat at config-load time. Left empty here on purpose.
 	home, _ := os.UserHomeDir()
 	c.StateDir = filepath.Join(home, ".sandforge", c.Project)
 	return c, nil
 }
 
-// detectDockerGID returns the group id owning /var/run/docker.sock (host-specific; design §5.1).
-func detectDockerGID() string {
-	out, err := exec.Command("stat", "-c", "%g", "/var/run/docker.sock").Output()
-	if err != nil {
-		return "1001"
+// DetectDockerGID returns the gid that owns the docker socket *as a container sees it* — the only
+// vantage point that matters, because the runner accesses the bind-mounted socket from inside a
+// container, not from the host.
+//
+// Why not host `stat`: (1) the host symlink/path GID is meaningless to the container; Docker
+// Desktop (macOS/Windows) proxies the socket so it appears as gid 0 in-container while the host
+// path is something else entirely. (2) macOS `stat` has no `-c` flag (that is GNU/Linux syntax),
+// so the old host probe silently errored and fell back to a hardcoded 1001 — the exact silent
+// default that caused the runner to crash-loop on "permission denied".
+//
+// It probes with the runner image itself (already needed, so no extra pull) via `--entrypoint
+// stat`. On any failure it returns a LOUD error rather than guessing a default.
+func DetectDockerGID(runnerImage, socketPath string) (string, error) {
+	if socketPath == "" {
+		socketPath = "/var/run/docker.sock"
 	}
-	return strings.TrimSpace(string(out))
+	cmd := exec.Command("docker", "run", "--rm",
+		"-v", socketPath+":/var/run/docker.sock",
+		"--entrypoint", "stat", runnerImage,
+		"-c", "%g", "/var/run/docker.sock")
+	var buf strings.Builder
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("detect docker socket gid (in-container probe with %s failed): %w\n%s",
+			runnerImage, err, strings.TrimSpace(buf.String()))
+	}
+	// stat prints the gid on its own line; tolerate any leading image-pull chatter.
+	gid := ""
+	for _, ln := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		ln = strings.TrimSpace(ln)
+		if isAllDigits(ln) {
+			gid = ln
+		}
+	}
+	if gid == "" {
+		return "", fmt.Errorf("detect docker socket gid: no numeric gid in probe output:\n%s",
+			strings.TrimSpace(buf.String()))
+	}
+	return gid, nil
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // ComposeEnv returns the environment passed to `docker compose` so the embedded compose file
@@ -133,6 +192,7 @@ func (c *Config) ComposeEnv() []string {
 	add("SANDFORGE_NETWORK", c.Network)
 	add("SANDFORGE_HTTP_PORT", fmt.Sprintf("%d", c.HTTPPort))
 	add("SANDFORGE_DOCKER_GID", c.DockerGID)
+	add("SANDFORGE_DOCKER_SOCKET", c.DockerSocketOrDefault())
 	add("SANDFORGE_RUNNER_DIR", filepath.Join(c.StateDir, "runner"))
 	add("SANDFORGE_RUNNER_VERSION", c.RunnerVer)
 	add("SANDFORGE_FORGEJO_IMAGE", c.Images.Forgejo)

@@ -81,10 +81,16 @@ type Runner struct {
 	WorkDir      string   // cwd for the script (deploy/tasks-app)
 	Env          []string // BASE_URL, COMPOSE, TASKS_* etc.
 	Only         []string // if non-empty, only run these criterion ids; others Skipped
+	Skip         []string // criterion ids to skip (e.g. SC-6/SC-7 when Playwright is disabled)
 	Timeout      time.Duration
 }
 
 func (rn *Runner) only(id string) bool {
+	for _, s := range rn.Skip {
+		if s == id {
+			return false
+		}
+	}
 	if len(rn.Only) == 0 {
 		return true
 	}

@@ -1,0 +1,14 @@
+{"actor":"sandforge","decision":"Wiped instance state + rotated credentials","id":"D-RESET","rationale":"user-requested reset","ref":["design.md#12"],"ts":"2026-06-30T00:55:50Z"}
+{"actor":"sandforge","decision":"Control plane up and runner online","id":"D-INIT","rationale":"bootstrap completed idempotently","ref":["design.md#14"],"ts":"2026-06-30T01:45:05Z"}
+{"actor":"sandforge","decision":"Wiped instance state + rotated credentials","id":"D-RESET","rationale":"user-requested reset","ref":["design.md#12"],"ts":"2026-06-30T01:45:37Z"}
+{"actor":"sandforge","decision":"Control plane up and runner online","id":"D-INIT","rationale":"bootstrap completed idempotently","ref":["design.md#14"],"ts":"2026-06-30T01:45:46Z"}
+{"actor":"sandforge","decision":"Imported tasks","id":"D-IMPORT","rationale":"seeded working repo + bare clone; upstream kept as remote","ref":["design.md#12"],"ts":"2026-06-30T01:45:49Z"}
+{"actor":"sandforge","decision":"Wiped instance state + rotated credentials","id":"D-RESET","rationale":"user-requested reset","ref":["design.md#12"],"ts":"2026-06-30T01:51:08Z"}
+{"actor":"sandforge","decision":"Control plane up and runner online","id":"D-INIT","rationale":"bootstrap completed idempotently","ref":["design.md#14"],"ts":"2026-06-30T01:51:18Z"}
+{"actor":"sandforge","decision":"Imported tasks","id":"D-IMPORT","rationale":"seeded working repo + bare clone; upstream kept as remote","ref":["design.md#12"],"ts":"2026-06-30T01:51:21Z"}
+{"actor":"sandforge","decision":"PRD validation blocked tasks","id":"D-GRADUATE-BLOCK","rationale":"2 staging-main gate(s) failed","ref":["goal.md#AC-7"],"ts":"2026-06-30T01:53:06Z"}
+{"actor":"sandforge","decision":"Wiped instance state + rotated credentials","id":"D-RESET","rationale":"user-requested reset","ref":["design.md#12"],"ts":"2026-06-30T01:56:45Z"}
+{"actor":"sandforge","decision":"Control plane up and runner online","id":"D-INIT","rationale":"bootstrap completed idempotently","ref":["design.md#14"],"ts":"2026-06-30T01:57:11Z"}
+{"actor":"sandforge","decision":"Imported tasks","id":"D-IMPORT","rationale":"seeded working repo + bare clone; upstream kept as remote","ref":["design.md#12"],"ts":"2026-06-30T01:57:13Z"}
+{"actor":"sandforge","decision":"PRD validation passed for tasks","id":"D-GRADUATE","rationale":"all staging-main gates green; curated squash assembled","ref":["goal.md#AC-7"],"ts":"2026-06-30T01:59:35Z"}
+{"actor":"sandforge","decision":"Opened upstream PR #1 for tasks","id":"D-UPSTREAM","rationale":"single squash-by-default PR carrying specs+design+e2e+PRD report","ref":["goal.md#AC-6"],"ts":"2026-06-30T01:59:37Z"}
