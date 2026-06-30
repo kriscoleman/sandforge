@@ -65,6 +65,11 @@ func New(quiet bool) (*App, error) {
 		a.Creds = cr
 		a.Client = forge.NewClient(cr.URL, cr.Token)
 	}
+	// Reuse the gid detected at init so non-init compose commands (down/status/logs) can supply the
+	// REQUIRED ${SANDFORGE_DOCKER_GID} without re-probing.
+	if gid := forge.LoadDockerGID(cfg.StateDir); gid != "" {
+		cfg.DockerGID = gid
+	}
 	return a, nil
 }
 
@@ -103,10 +108,25 @@ func (a *App) Init() error {
 	if err := compose.MustDocker(); err != nil {
 		return err
 	}
-	env := a.Cfg.ComposeEnv()
 	if err := os.MkdirAll(filepath.Join(a.Cfg.StateDir, "runner"), 0o700); err != nil {
 		return err
 	}
+
+	// Detect the docker-socket gid FIRST — before any compose call — so the compose file can hard-
+	// REQUIRE it (${SANDFORGE_DOCKER_GID:?}) and never silently guess 1001. Persist it so later
+	// commands (down/status/logs) supply the same value without re-probing.
+	a.Log.Step("init: detecting docker socket gid (in-container probe)")
+	gid, err := config.DetectDockerGID(a.Cfg.Images.Runner, a.Cfg.DockerSocket)
+	if err != nil {
+		return fmt.Errorf("init: %w\n  the act_runner needs group access to the docker socket; without "+
+			"the correct gid it crash-loops on 'permission denied'. fix docker access and retry", err)
+	}
+	a.Cfg.DockerGID = gid
+	if err := forge.SaveDockerGID(a.Cfg.StateDir, gid); err != nil {
+		return err
+	}
+	a.Log.Event("docker", "socket gid detected", map[string]any{"gid": gid, "socket": a.Cfg.DockerSocketOrDefault()})
+	env := a.Cfg.ComposeEnv()
 
 	a.Log.Step("init: ensuring CI job image %s", a.Cfg.Images.CI)
 	if err := a.ensureCIImage(); err != nil {
@@ -144,17 +164,7 @@ func (a *App) Init() error {
 		return err
 	}
 
-	a.Log.Step("init: detecting docker socket gid (in-container probe)")
-	gid, err := config.DetectDockerGID(a.Cfg.Images.Runner, a.Cfg.DockerSocket)
-	if err != nil {
-		return fmt.Errorf("init: %w\n  the act_runner needs group access to the docker socket; without "+
-			"the correct gid it crash-loops on 'permission denied'. fix docker access and retry", err)
-	}
-	a.Cfg.DockerGID = gid
-	a.Log.Event("docker", "socket gid detected", map[string]any{"gid": gid, "socket": a.Cfg.DockerSocketOrDefault()})
-	env = a.Cfg.ComposeEnv() // re-render env now that DockerGID is set
-
-	a.Log.Step("init: starting warm runner (docker gid=%s)", gid)
+	a.Log.Step("init: starting warm runner (docker gid=%s)", a.Cfg.DockerGID)
 	if out, err := compose.Compose(env, a.ComposeFile, "up", "-d", "act_runner"); err != nil {
 		return fmt.Errorf("compose up runner: %w\n%s", err, out)
 	}

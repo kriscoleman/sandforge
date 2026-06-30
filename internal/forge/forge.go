@@ -268,3 +268,22 @@ func SaveCredentials(stateDir string, cr *Credentials) error {
 	b, _ := json.MarshalIndent(cr, "", "  ")
 	return os.WriteFile(filepath.Join(stateDir, "credentials"), b, 0o600)
 }
+
+// SaveDockerGID persists the detected docker-socket gid so non-init commands (down/status/logs)
+// can supply it to compose without re-probing — letting the compose file REQUIRE it
+// (${SANDFORGE_DOCKER_GID:?}) instead of guessing a default.
+func SaveDockerGID(stateDir, gid string) error {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(stateDir, "docker_gid"), []byte(gid), 0o600)
+}
+
+// LoadDockerGID reads the persisted docker-socket gid ("" if absent).
+func LoadDockerGID(stateDir string) string {
+	b, err := os.ReadFile(filepath.Join(stateDir, "docker_gid"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}

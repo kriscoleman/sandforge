@@ -228,7 +228,16 @@ func (c *Config) ComposeEnv() []string {
 	add("SANDFORGE_PROJECT", c.Project)
 	add("SANDFORGE_NETWORK", c.Network)
 	add("SANDFORGE_HTTP_PORT", fmt.Sprintf("%d", c.HTTPPort))
-	add("SANDFORGE_DOCKER_GID", c.DockerGID)
+	// The compose file REQUIRES this (${SANDFORGE_DOCKER_GID:?}) so a direct `docker compose` with
+	// no value fails loud instead of guessing. init detects + persists the REAL gid before any
+	// compose call, so the runner always gets the right one. For non-runner commands (down/status/
+	// logs) on an instance with no persisted gid, supply "0" purely to satisfy interpolation of a
+	// service we aren't even starting — it never reaches a running runner.
+	gid := c.DockerGID
+	if gid == "" {
+		gid = "0"
+	}
+	add("SANDFORGE_DOCKER_GID", gid)
 	add("SANDFORGE_DOCKER_SOCKET", c.DockerSocketOrDefault())
 	add("SANDFORGE_RUNNER_DIR", filepath.Join(c.StateDir, "runner"))
 	add("SANDFORGE_RUNNER_VERSION", c.RunnerVer)
