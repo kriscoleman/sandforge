@@ -1,5 +1,6 @@
 # Sandforge build + runtime artifacts
 /bin/
+assets/.deploy.tar.gz.*.tmp
 deploy/control-plane/runner/
 deploy/control-plane/.env
 

@@ -113,14 +113,15 @@ func GenAssets() error {
 	if err := os.MkdirAll(filepath.Dir(assetsTar), 0o755); err != nil {
 		return err
 	}
-	// Write to a temp file and atomically rename on success, so a partial walk/read/write failure
-	// never leaves a truncated/corrupt tarball on disk (which would then be embedded or committed).
-	tmpTar := assetsTar + ".tmp"
-	defer os.Remove(tmpTar) // no-op once renamed away
-	out, err := os.Create(tmpTar)
+	// Write to a UNIQUE temp file in the same dir and atomically rename on success: a partial
+	// walk/read/write never leaves a truncated tarball, and a unique name means two concurrent
+	// `mage build`/`genAssets` runs can't clobber each other's temp file.
+	out, err := os.CreateTemp(filepath.Dir(assetsTar), ".deploy.tar.gz.*.tmp")
 	if err != nil {
 		return err
 	}
+	tmpTar := out.Name()
+	defer os.Remove(tmpTar) // no-op once renamed away
 	// nil-guarded defer (same pattern as tw/gz): closes the file on an early error return, but the
 	// explicit Close on the success path nils it so we never double-close and mask a real error.
 	defer func() {
