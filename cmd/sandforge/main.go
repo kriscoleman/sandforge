@@ -95,7 +95,11 @@ func main() {
 		if err != nil {
 			die(err)
 		}
-		fmt.Printf("opened upstream PR #%d: %s\n", pr.Number, pr.URL)
+		if pr.Number > 0 {
+			fmt.Printf("opened upstream PR #%d: %s\n", pr.Number, pr.URL)
+		} else {
+			fmt.Printf("opened upstream PR: %s\n", pr.URL)
+		}
 	case "e2e":
 		fs := flag.NewFlagSet("e2e", flag.ExitOnError)
 		noPW := fs.Bool("no-playwright", false, "skip Playwright UI criteria (SC-6/SC-7)")

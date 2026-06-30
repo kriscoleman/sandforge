@@ -43,12 +43,19 @@ func (a *App) E2E(playwright bool) (bool, error) {
 	// Plant a prod-credential canary in the CLI's OWN environment (simulating a developer with
 	// `gh`/cloud creds in their shell). AC-5 later proves it never reaches the runner or CI logs.
 	canary := fmt.Sprintf("SANDFORGE-PROD-CANARY-%d", t0.UnixNano())
-	os.Setenv("GITHUB_TOKEN", canary)
-	os.Setenv("SANDFORGE_PROD_SECRET", canary)
-	// Restore process env afterwards so E2E doesn't permanently leak the canary into the global
-	// environment (matters if E2E is ever invoked in-process, e.g. from a test).
-	defer os.Unsetenv("GITHUB_TOKEN")
-	defer os.Unsetenv("SANDFORGE_PROD_SECRET")
+	// Save+restore prior values so E2E (if ever invoked in-process, e.g. from a test) doesn't clobber
+	// a caller's real GITHUB_TOKEN/SANDFORGE_PROD_SECRET.
+	for _, k := range []string{"GITHUB_TOKEN", "SANDFORGE_PROD_SECRET"} {
+		prev, had := os.LookupEnv(k)
+		os.Setenv(k, canary)
+		defer func(k, prev string, had bool) {
+			if had {
+				os.Setenv(k, prev)
+			} else {
+				os.Unsetenv(k)
+			}
+		}(k, prev, had)
+	}
 
 	// 0. clean slate (idempotent / repeatable)
 	a.Log.Step("e2e: resetting instance %s for a clean run", a.Cfg.Project)

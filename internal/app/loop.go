@@ -466,7 +466,24 @@ func (a *App) openRealUpstreamPR(wd, upURL, base, head, title, body string) (*fo
 		return nil, fmt.Errorf("gh pr create: %w\n%s", err, out)
 	}
 	url := strings.TrimSpace(lastLine(out))
-	return &forge.PullRequest{URL: url, Title: title, State: "open"}, nil
+	return &forge.PullRequest{Number: prNumberFromURL(url), URL: url, Title: title, State: "open"}, nil
+}
+
+// prNumberFromURL extracts the PR number from a github PR URL (…/pull/<n>); 0 if not found.
+func prNumberFromURL(u string) int {
+	const marker = "/pull/"
+	i := strings.LastIndex(u, marker)
+	if i < 0 {
+		return 0
+	}
+	n := 0
+	for _, r := range u[i+len(marker):] {
+		if r < '0' || r > '9' {
+			break
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n
 }
 
 // githubSlug extracts "owner/repo" from a github URL (https or ssh), stripping creds and .git.

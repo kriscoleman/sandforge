@@ -448,8 +448,13 @@ func (a *App) warmupRunner() error {
 	if out, err := runGit(wd, "commit", "-m", "warmup"); err != nil {
 		return fmt.Errorf("commit warmup: %w\n%s", err, out)
 	}
-	shaOut, _ := runGit(wd, "rev-parse", "HEAD")
+	shaOut, err := runGit(wd, "rev-parse", "HEAD")
 	head := strings.TrimSpace(shaOut)
+	if err != nil || head == "" {
+		// An empty head would wildcard-match an arbitrary run in WaitRunComplete — the false-match
+		// class fixed elsewhere. Warmup is best-effort, so bail loudly instead of waiting on a bogus SHA.
+		return fmt.Errorf("warmup: resolve HEAD: %v\n%s", err, shaOut)
+	}
 	if out, err := runGit(wd, "push", "origin", "HEAD:main"); err != nil {
 		return fmt.Errorf("push warmup: %w\n%s", err, out)
 	}

@@ -54,6 +54,35 @@ func TestLastLine(t *testing.T) {
 	}
 }
 
+func TestPRNumberFromURL(t *testing.T) {
+	cases := map[string]int{
+		"https://github.com/o/r/pull/42":      42,
+		"https://github.com/o/r/pull/7/files": 7,
+		"http://127.0.0.1:3000/o/r/pulls/3":   0, // forge "pulls" path, not "/pull/"
+		"https://github.com/o/r/pull/":        0,
+		"no-url":                              0,
+	}
+	for in, want := range cases {
+		if got := prNumberFromURL(in); got != want {
+			t.Errorf("prNumberFromURL(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestGithubSlug(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/jpoley/sandforge.git":            "jpoley/sandforge",
+		"https://x:tok@github.com/jpoley/sandforge.git":      "jpoley/sandforge",
+		"git@github.com:jpoley/sandforge.git":                "jpoley/sandforge",
+		"http://127.0.0.1:3000/sandforge/tasks-upstream.git": "",
+	}
+	for in, want := range cases {
+		if got := githubSlug(in); got != want {
+			t.Errorf("githubSlug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestSafePrefix(t *testing.T) {
 	if got := safePrefix("0123456789abcdef"); got != "01234567" {
 		t.Errorf("got %q", got)

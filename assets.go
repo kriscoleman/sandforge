@@ -97,7 +97,7 @@ func Materialize(baseDir string) (string, error) {
 			return "", fmt.Errorf("publish materialized assets: %w", err2)
 		}
 	}
-	pruneOldAssets(parent, hash)
+	pruneTempAssets(parent)
 	return dir, nil
 }
 
@@ -111,15 +111,19 @@ func materializedComplete(dir string) bool {
 	return err == nil
 }
 
-// pruneOldAssets removes stale materialized trees from previous binary versions (they are never
-// otherwise cleaned). Best-effort: failure to prune is not fatal.
-func pruneOldAssets(parent, keep string) {
+// pruneTempAssets removes only orphaned temp extraction dirs left by a crashed/abandoned
+// Materialize (names contain ".tmp-"). It deliberately does NOT delete complete sibling version
+// dirs: another sandforge process — built from a different binary version — may be actively using
+// its own materialized assets (compose files, verify.sh), and deleting them mid-run would break it
+// (the concurrency hazard Copilot flagged). Stale complete versions are a small, bounded disk cost;
+// correctness wins. Best-effort.
+func pruneTempAssets(parent string) {
 	entries, err := os.ReadDir(parent)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() && e.Name() != keep && !strings.HasPrefix(e.Name(), ".") {
+		if e.IsDir() && strings.Contains(e.Name(), ".tmp-") {
 			os.RemoveAll(filepath.Join(parent, e.Name()))
 		}
 	}
