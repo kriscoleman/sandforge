@@ -238,4 +238,3 @@ it. Common cases:
 
 For the full catalogue of failure modes and how each is guarded, see
 [`premortem.md`](premortem.md).
-</content>

@@ -111,5 +111,3 @@ These are the *categories*; the table in §B maps concrete failure modes onto th
    fixed, and a clash there fails loud. (C6)
 7. **Clean up before and after.** Tear down prior state at the start of an idempotent op, not only
    in `defer`. (C7)
-</content>
-</invoke>

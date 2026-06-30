@@ -15,7 +15,7 @@ import (
 // the console. Decisions go to .logs/decisions/<date>.jsonl (loop.md Prompt 8).
 type Logger struct {
 	mu      sync.Mutex
-	root    string // repo root containing .logs/
+	root    string // the directory under which .logs/ is written (the instance state dir)
 	quiet   bool
 	console *os.File
 }
