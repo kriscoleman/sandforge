@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 //go:embed assets/deploy.tar.gz
@@ -129,8 +130,15 @@ func pruneTempAssets(parent string) {
 	if err != nil {
 		return
 	}
+	cutoff := time.Now().Add(-time.Hour)
 	for _, e := range entries {
-		if e.IsDir() && strings.Contains(e.Name(), ".tmp-") {
+		if !e.IsDir() || !strings.Contains(e.Name(), ".tmp-") {
+			continue
+		}
+		// Only remove ORPHANED temp dirs (older than an hour) — never an in-flight extraction from
+		// a CONCURRENT process, which would break its materialize mid-flight. A real extraction
+		// takes well under a second, so an hour-old temp dir is unambiguously a crash leftover.
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
 			os.RemoveAll(filepath.Join(parent, e.Name()))
 		}
 	}

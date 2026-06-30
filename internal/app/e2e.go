@@ -27,7 +27,7 @@ type ACResult struct {
 }
 
 // E2E runs the entire closed loop from a clean instance and validates every checkable AC/SC
-// (goal.md). It is the "stand it up and use it from a single command" entrypoint.
+// (docs/goal.md). It is the "stand it up and use it from a single command" entrypoint.
 //
 // Flow: reset -> init -> seed local upstream -> import -> 3 concurrent agents (AC-4) ->
 // measure inner loop (AC-1/2) -> review handoff (AC-3) -> promote -> graduate (PRD validation,

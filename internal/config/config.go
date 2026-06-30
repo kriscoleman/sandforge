@@ -1,5 +1,5 @@
 // Package config holds Sandforge's embedded defaults and the optional sandforge.yaml overrides.
-// Principle (goal.md): one command, zero required tinkering — every value has a sensible default;
+// Principle (docs/goal.md): one command, zero required tinkering — every value has a sensible default;
 // config is optional and most users never touch it.
 package config
 

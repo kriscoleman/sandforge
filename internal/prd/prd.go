@@ -1,5 +1,5 @@
 // Package prd parses the machine-readable PRD (prd.md frontmatter) and runs each success
-// criterion against the running deploy-target stack, emitting a per-criterion report (goal.md
+// criterion against the running deploy-target stack, emitting a per-criterion report (docs/goal.md
 // AC-7, design §7). The PRD is the single source of truth for "done".
 package prd
 
@@ -73,7 +73,7 @@ type Report struct {
 	BlockingFails []Result // failed staging-main criteria — these block `upstream`
 }
 
-// Passed reports whether `upstream` may proceed (no failed staging-main gate, goal.md AC-7).
+// Passed reports whether `upstream` may proceed (no failed staging-main gate, docs/goal.md AC-7).
 func (r *Report) Passed() bool { return len(r.BlockingFails) == 0 }
 
 // Runner executes a criterion's verify check. The deploy target supplies verify.sh <id>.

@@ -1,4 +1,4 @@
-// Command sandforge is the developer's control plane for the inner-loop SDLC forge (goal.md).
+// Command sandforge is the developer's control plane for the inner-loop SDLC forge (docs/goal.md).
 // Agents never call this — they just `git` against the forge. The CLI is the human's surface.
 package main
 
@@ -21,12 +21,12 @@ COMMANDS:
   status                     One-screen instance summary.
   logs [service] [-f]        Tail control-plane (or a service's) logs.
   graduate <repo> <branch>   Rebase onto upstream, spin deploy-target, run e2e + PRD validation.
-  upstream <repo>            Push graduated branch + open the upstream PR (only prod-touching cmd).
+  upstream <repo> <branch>   Graduate, then open the upstream PR (only prod-touching cmd).
   e2e [--no-playwright]      Stand it up and run the WHOLE closed loop, validating every AC.
   reset                      Wipe instance state + rotate credentials.
   down [--keep]              Tear down the control plane (optionally keep volumes).
 
-Defaults are embedded and sensible (goal.md); override via sandforge.yaml or SANDFORGE_* env.
+Defaults are embedded and sensible (docs/goal.md); override via sandforge.yaml or SANDFORGE_* env.
 `
 
 func main() {

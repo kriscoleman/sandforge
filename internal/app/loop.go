@@ -96,7 +96,7 @@ func (a *App) Import(upstreamURL, name string) error {
 	if err := a.saveMeta(m); err != nil {
 		return err
 	}
-	a.Log.Decision("D-IMPORT", "Imported "+name, "seeded working repo + bare clone; upstream kept as remote", "design.md#12")
+	a.Log.Decision("D-IMPORT", "Imported "+name, "seeded working repo + bare clone; upstream kept as remote", "docs/design.md#12")
 	a.Log.Event("import", "done", map[string]any{"repo": name, "clone": a.Cfg.CloneURL() + "/" + a.Cfg.Admin.Org + "/" + name})
 	return nil
 }
@@ -314,9 +314,9 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs, skipSCs []s
 	os.WriteFile(filepath.Join(artDir, "prd-report.md"), []byte(prdReport), 0o644)
 
 	if rep.Passed() {
-		a.Log.Decision("D-GRADUATE", "PRD validation passed for "+name, "all staging-main gates green; curated squash assembled", "goal.md#AC-7")
+		a.Log.Decision("D-GRADUATE", "PRD validation passed for "+name, "all staging-main gates green; curated squash assembled", "docs/goal.md#AC-7")
 	} else {
-		a.Log.Decision("D-GRADUATE-BLOCK", "PRD validation blocked "+name, fmt.Sprintf("%d staging-main gate(s) failed", len(rep.BlockingFails)), "goal.md#AC-7")
+		a.Log.Decision("D-GRADUATE-BLOCK", "PRD validation blocked "+name, fmt.Sprintf("%d staging-main gate(s) failed", len(rep.BlockingFails)), "docs/goal.md#AC-7")
 	}
 	return gr, nil
 }
@@ -357,9 +357,9 @@ Curated from sandbox branch `+"`%s`"+` — squashed (default) after full e2e aga
 on-demand deploy-target stack.
 
 ## Specs & design
-- Goal: goal.md (acceptance criteria)
-- Design: design.md
-- PRD: prd.md (machine-checked below)
+- Goal: docs/goal.md (acceptance criteria)
+- Design: docs/design.md
+- PRD: docs/prd.md (machine-checked below)
 
 %s
 
@@ -375,7 +375,7 @@ func (a *App) Upstream(name string, gr *GraduateResult) (*forge.PullRequest, err
 		return nil, fmt.Errorf("nothing graduated for %s", name)
 	}
 	if !gr.Report.Passed() {
-		return nil, fmt.Errorf("refusing upstream: %d staging-main gate(s) failed (goal.md AC-7)", len(gr.Report.BlockingFails))
+		return nil, fmt.Errorf("refusing upstream: %d staging-main gate(s) failed (docs/goal.md AC-7)", len(gr.Report.BlockingFails))
 	}
 	m, err := a.loadMeta(name)
 	if err != nil {
@@ -441,7 +441,7 @@ func (a *App) Upstream(name string, gr *GraduateResult) (*forge.PullRequest, err
 	var pr *forge.PullRequest
 	if realRemote {
 		// Real upstream: open the PR with the host's existing gh/glab/tea auth (used ONLY here —
-		// these creds never reach the runner/agents, goal.md AC-5).
+		// these creds never reach the runner/agents, docs/goal.md AC-5).
 		pr, err = a.openRealUpstreamPR(wd, upURL, upBranch, "sandforge-graduate", title, gr.PRBody)
 	} else {
 		pr, err = a.Client.CreatePR(a.Cfg.Admin.Org, upRepo, "sandforge-graduate", upBranch, title, gr.PRBody)
@@ -450,7 +450,7 @@ func (a *App) Upstream(name string, gr *GraduateResult) (*forge.PullRequest, err
 		return nil, err
 	}
 	a.Log.Decision("D-UPSTREAM", "Opened upstream PR #"+fmt.Sprint(pr.Number)+" for "+name,
-		"single squash-by-default PR carrying specs+design+e2e+PRD report", "goal.md#AC-6")
+		"single squash-by-default PR carrying specs+design+e2e+PRD report", "docs/goal.md#AC-6")
 	a.Log.Event("upstream", "PR opened", map[string]any{"repo": redactCreds(upURL), "number": pr.Number, "url": pr.URL})
 	return pr, nil
 }

@@ -172,7 +172,7 @@ func (a *App) Init() error {
 		return err
 	}
 
-	// Warm the runner so the FIRST real user push is fast (goal.md AC-1/AC-2). The one-time cost of
+	// Warm the runner so the FIRST real user push is fast (docs/goal.md AC-1/AC-2). The one-time cost of
 	// a cold loop is fetching the `actions/checkout` action (~10-12s) and the initial job-container
 	// create — both excluded from the loop-time contract ("startup is a one-time, excluded cost").
 	// Best-effort: a warmup hiccup must not fail init.
@@ -181,7 +181,7 @@ func (a *App) Init() error {
 		a.Log.Event("warmup", "skipped", map[string]any{"reason": err.Error()})
 	}
 
-	a.Log.Decision("D-INIT", "Control plane up and runner online", "bootstrap completed idempotently", "design.md#14")
+	a.Log.Decision("D-INIT", "Control plane up and runner online", "bootstrap completed idempotently", "docs/design.md#14")
 	a.Log.Infof("\n  Sandforge is up.\n    forge:  %s\n    login:  %s / %s\n    token:  %s…\n",
 		a.Cfg.CloneURL(), a.Creds.User, a.Creds.Password, safePrefix(a.Creds.Token))
 	return nil
@@ -568,7 +568,7 @@ func (a *App) Reset() error {
 	if err := os.RemoveAll(a.Cfg.StateDir); err != nil {
 		return err
 	}
-	a.Log.Decision("D-RESET", "Wiped instance state + rotated credentials", "user-requested reset", "design.md#12")
+	a.Log.Decision("D-RESET", "Wiped instance state + rotated credentials", "user-requested reset", "docs/design.md#12")
 	return nil
 }
 
