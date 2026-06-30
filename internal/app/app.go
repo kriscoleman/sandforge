@@ -3,11 +3,15 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -180,13 +184,67 @@ func safePrefix(s string) string {
 	return s
 }
 
+// ensureCIImage builds the warm CI job image if it's missing OR stale. Staleness matters on
+// UPGRADE: a user with an old `sandforge/ci:...` tag (e.g. built before the arm64 toolchain fix)
+// must not keep running it. We stamp the image with a hash of its build context and rebuild when
+// the embedded Dockerfile changes — a plain "tag exists → skip" would ship the fix to nobody.
 func (a *App) ensureCIImage() error {
-	if compose.ImagePresent(a.Cfg.Images.CI) {
-		return nil
-	}
-	a.Log.Infof("  building %s (one-time) …", a.Cfg.Images.CI)
 	ctx := filepath.Join(a.Cfg.RepoRoot, "deploy", "ci-image")
-	return compose.RunStream(os.Environ(), "docker", "build", "-t", a.Cfg.Images.CI, ctx)
+	want := ciContextHash(ctx)
+	if compose.ImagePresent(a.Cfg.Images.CI) {
+		if want == "" || a.ciImageLabel() == want {
+			return nil
+		}
+		a.Log.Infof("  CI image is stale (build context changed) — rebuilding %s", a.Cfg.Images.CI)
+	} else {
+		a.Log.Infof("  building %s (one-time) …", a.Cfg.Images.CI)
+	}
+	args := []string{"build", "-t", a.Cfg.Images.CI}
+	if want != "" {
+		args = append(args, "--label", "sandforge.ci.hash="+want)
+	}
+	args = append(args, ctx)
+	return compose.RunStream(os.Environ(), "docker", args...)
+}
+
+// ciImageLabel reads the staleness hash baked into the current CI image (empty if absent).
+func (a *App) ciImageLabel() string {
+	out, err := compose.Run(os.Environ(), "docker", "inspect", "--format",
+		`{{index .Config.Labels "sandforge.ci.hash"}}`, a.Cfg.Images.CI)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// ciContextHash is a stable digest of every file in the CI image build context, so any change to
+// the Dockerfile (or a helper it copies) yields a new hash and forces a rebuild. Empty on error
+// (callers then fall back to a presence check rather than rebuilding on every init).
+func ciContextHash(ctxDir string) string {
+	var files []string
+	if err := filepath.WalkDir(ctxDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			files = append(files, p)
+		}
+		return nil
+	}); err != nil {
+		return ""
+	}
+	sort.Strings(files)
+	h := sha256.New()
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return ""
+		}
+		rel, _ := filepath.Rel(ctxDir, f)
+		fmt.Fprintf(h, "%s\x00", rel)
+		h.Write(b)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 func (a *App) ensureAdmin(env []string) error {

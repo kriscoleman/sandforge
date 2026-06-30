@@ -33,8 +33,15 @@ ensure_npm() {
   [ -d "$dir" ] || { fail "missing dir $dir"; return 1; }
   if [ -d "$dir/node_modules" ]; then return 0; fi
   log "installing npm deps in $dir (one-time) ..."
-  ( cd "$dir" && { npm ci --no-audit --no-fund || npm install --no-audit --no-fund; } ) >&2 \
-    || { fail "npm install failed in $dir"; return 1; }
+  # With a lockfile, use `npm ci` ONLY — a failed ci must fail the criterion, not silently fall
+  # back to `npm install` (which would mutate the lockfile and validate against unlocked deps).
+  if [ -f "$dir/package-lock.json" ]; then
+    ( cd "$dir" && npm ci --no-audit --no-fund ) >&2 \
+      || { fail "npm ci failed in $dir (lockfile out of sync — not silently installing)"; return 1; }
+  else
+    ( cd "$dir" && npm install --no-audit --no-fund ) >&2 \
+      || { fail "npm install failed in $dir"; return 1; }
+  fi
 }
 
 # ensure_playwright_browsers — install the Chromium browser Playwright needs (idempotent; a second
