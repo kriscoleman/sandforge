@@ -276,6 +276,7 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs, skipSCs []s
 		WorkDir:      dtDir,
 		Only:         onlySCs,
 		Skip:         skipSCs,
+		Timeout:      5 * time.Minute, // explicit per-criterion cap (don't rely on Validate's default)
 		Env: append(dtEnv,
 			"BASE_URL=http://127.0.0.1:"+lbPort,
 			"COMPOSE="+dtCompose,

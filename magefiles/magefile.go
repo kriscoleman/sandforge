@@ -210,6 +210,7 @@ func Reset() error { mg.Deps(Build); return sh.RunV(bin, "reset") }
 // Install builds and installs a self-contained sandforge binary onto your PATH (GOBIN or
 // GOPATH/bin). With assets embedded, the installed binary needs neither this repo nor mage.
 func Install() error {
+	mg.Deps(GenAssets) // regenerate the embedded tarball first so the installed binary isn't stale
 	fmt.Println("• go install", pkg, "(standalone, assets embedded)")
 	return sh.RunV(goBin(), "install", pkg)
 }

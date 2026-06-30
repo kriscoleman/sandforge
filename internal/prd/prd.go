@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -126,6 +127,16 @@ func (rn *Runner) Validate(p *PRD, emit func(Result)) *Report {
 		cmd := exec.CommandContext(ctx, "bash", rn.VerifyScript, c.ID)
 		cmd.Dir = rn.WorkDir
 		cmd.Env = rn.Env
+		// Run verify.sh in its own process group and, on timeout, kill the WHOLE group — otherwise
+		// a child (curl/sleep) outlives the killed bash, keeps the output pipe open, and the CLI
+		// hangs anyway despite the deadline.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process != nil {
+				return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+			return nil
+		}
 		out, err := cmd.CombinedOutput()
 		cancel()
 		res.Elapsed = time.Since(start)

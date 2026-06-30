@@ -3,7 +3,9 @@ package prd
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 const samplePRD = `---
@@ -107,6 +109,37 @@ func TestValidateGatesAndSkip(t *testing.T) {
 	}
 	if len(rep.BlockingFails) != 1 || rep.BlockingFails[0].Criterion.ID != "SC-2" {
 		t.Errorf("expected SC-2 blocking, got %+v", rep.BlockingFails)
+	}
+}
+
+func TestValidateTimeoutFailsLoud(t *testing.T) {
+	p, err := Parse(writePRD(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A verify script that sleeps longer than the timeout must FAIL (not hang), and because SC-2 is
+	// a staging-main gate, it must block (appear in BlockingFails).
+	dir := t.TempDir()
+	slow := filepath.Join(dir, "verify.sh")
+	if err := os.WriteFile(slow, []byte("#!/usr/bin/env bash\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rn := &Runner{VerifyScript: slow, Only: []string{"SC-2"}, Timeout: 100 * time.Millisecond}
+	rep := rn.Validate(p, nil)
+	var sc2 Result
+	for _, r := range rep.Results {
+		if r.Criterion.ID == "SC-2" {
+			sc2 = r
+		}
+	}
+	if sc2.Pass {
+		t.Error("SC-2 should FAIL on timeout")
+	}
+	if !strings.Contains(sc2.Output, "timed out") {
+		t.Errorf("expected timeout note in output, got %q", sc2.Output)
+	}
+	if rep.Passed() {
+		t.Error("a timed-out staging-main criterion must block upstream")
 	}
 }
 
