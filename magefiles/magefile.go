@@ -121,7 +121,13 @@ func GenAssets() error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	// nil-guarded defer (same pattern as tw/gz): closes the file on an early error return, but the
+	// explicit Close on the success path nils it so we never double-close and mask a real error.
+	defer func() {
+		if out != nil {
+			out.Close()
+		}
+	}()
 	gz := gzip.NewWriter(out)
 	gz.ModTime = time.Time{} // don't embed the current time in the gzip header (keeps output stable)
 	tw := tar.NewWriter(gz)
@@ -165,6 +171,7 @@ func GenAssets() error {
 	if err := out.Close(); err != nil { // flush to disk before the rename
 		return err
 	}
+	out = nil // prevent the deferred double-close
 	if err := os.Rename(tmpTar, assetsTar); err != nil {
 		return err
 	}
