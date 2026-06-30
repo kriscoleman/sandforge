@@ -47,13 +47,10 @@ func Materialize(baseDir string) (string, error) {
 	hash := assetsHash()
 	parent := filepath.Join(baseDir, "assets")
 	dir := filepath.Join(parent, hash)
-	sentinel := filepath.Join(dir, ".materialized")
 	// Reuse only a COMPLETE extraction: sentinel present AND a load-bearing file still there (guards
 	// against a dir later half-deleted by a tmp reaper — we re-materialize rather than fail later).
-	if _, err := os.Stat(sentinel); err == nil {
-		if _, err := os.Stat(filepath.Join(dir, "deploy", "tasks-app", "backend", "main.go")); err == nil {
-			return dir, nil
-		}
+	if materializedComplete(dir) {
+		return dir, nil
 	}
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return "", err
@@ -83,15 +80,35 @@ func Materialize(baseDir string) (string, error) {
 	if err := os.WriteFile(filepath.Join(tmp, ".materialized"), []byte(hash), 0o644); err != nil {
 		return "", err
 	}
-	// Atomic publish. If another process won the race, its dir is valid — adopt it.
+	// Atomic publish. If the rename fails, something is already at `dir`: adopt it ONLY if it is a
+	// complete extraction (another process won the race); if it's a corrupt/partial leftover,
+	// replace it with our freshly-extracted, verified tree rather than returning broken assets.
 	if err := os.Rename(tmp, dir); err != nil {
-		if _, statErr := os.Stat(sentinel); statErr == nil {
+		if materializedComplete(dir) {
 			return dir, nil
 		}
-		return "", fmt.Errorf("publish materialized assets: %w", err)
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			return "", fmt.Errorf("replace incomplete materialized assets at %s: %w", dir, rmErr)
+		}
+		if err2 := os.Rename(tmp, dir); err2 != nil {
+			if materializedComplete(dir) { // lost a second race to a good writer — fine
+				return dir, nil
+			}
+			return "", fmt.Errorf("publish materialized assets: %w", err2)
+		}
 	}
 	pruneOldAssets(parent, hash)
 	return dir, nil
+}
+
+// materializedComplete reports whether dir holds a fully-extracted asset tree: the sentinel plus a
+// load-bearing file (the nested-module backend, exactly what a broken extraction would lack).
+func materializedComplete(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, ".materialized")); err != nil {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, "deploy", "tasks-app", "backend", "main.go"))
+	return err == nil
 }
 
 // pruneOldAssets removes stale materialized trees from previous binary versions (they are never

@@ -164,15 +164,18 @@ func CiImage() error {
 	return sh.RunV("docker", "build", "-t", ciImage, ciCtx)
 }
 
-// E2E is the headline: build everything and run the full closed loop, validating every AC.
+// E2E is the headline: build the CLI and run the full closed loop, validating every AC. The CLI
+// owns the CI-image build (init builds + freshness-stamps it), so we don't pre-build it here —
+// doing so would build the image WITHOUT the freshness label and force init to rebuild it (two
+// Docker builds per run).
 func E2e() error {
-	mg.SerialDeps(Build, CiImage)
+	mg.Deps(Build)
 	return sh.RunV(bin, "e2e")
 }
 
 // E2EFast runs the closed loop without the Playwright UI criteria (SC-6/SC-7) — quicker.
 func E2eFast() error {
-	mg.SerialDeps(Build, CiImage)
+	mg.Deps(Build)
 	return sh.RunV(bin, "e2e", "--no-playwright")
 }
 

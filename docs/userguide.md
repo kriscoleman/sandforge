@@ -32,7 +32,8 @@ sandforge --help
 |------|-----|-------|
 | Docker (Desktop or Engine) 24+ with the **compose** plugin | runs the forge + CI | `docker info && docker compose version` |
 | `git` | agents push/pull | `git --version` |
-| `gh` / `glab` / `tea` *(optional)* | only for pushing the final PR to a **real** upstream | `gh auth status` |
+| **Node + npm** *(for `graduate`/`e2e` only)* | the deploy-target's frontend + Playwright checks (SC-6/7/8) run on the host via `verify.sh` | `node --version && npm --version` |
+| `gh` *(optional)* | only for pushing the final PR to a **real** GitHub upstream | `gh auth status` |
 
 > Sandforge talks to Docker over the host socket and runs CI with **no Docker-in-Docker**. On
 > macOS/Windows Docker Desktop works out of the box; the socket group id is auto-detected.

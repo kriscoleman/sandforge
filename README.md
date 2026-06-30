@@ -99,8 +99,12 @@ HTTP port, image versions, CI image, ephemeral mode). Most users never touch it.
 
 ## Requirements
 
-**To run:** Docker (with Compose v2) and `git`. That's it — the binary is self-contained.
-(`gh`/`glab`/`tea` only for pushing the final PR to a real upstream.)
+**Inner loop** (`init`, `import`, agents pushing to warm CI): Docker (with Compose v2) and `git`.
+The binary is self-contained for this path.
+**Full `graduate` / `e2e`** additionally needs **Node + npm** on the host — the deploy-target's
+frontend unit tests (SC-8) and Playwright UI checks (SC-6/SC-7) run on the host via `verify.sh`
+(`npm ci` + `npx playwright`). Use `e2e --no-playwright` to skip the browser checks.
+**Final PR to a real upstream:** `gh` (GitHub) — used only by `sandforge upstream`.
 **To build from source:** Go 1.25+ and [mage](https://magefile.org). Tested on macOS / Apple
 Silicon / Docker Desktop 29 and Docker 29 / Linux.
 
