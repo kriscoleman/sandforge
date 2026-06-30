@@ -103,7 +103,7 @@ func redactCreds(s string) string { return credInURL.ReplaceAllString(s, "://***
 
 // ----- init / bootstrap (design §14) -------------------------------------------------------
 
-// Init brings up the control-plane stack and seeds it, idempotently/resumably.
+// Init brings up the control-plane stack and seeds it, idempotently and resumably (re-runnable).
 func (a *App) Init() error {
 	if err := compose.MustDocker(); err != nil {
 		return err

@@ -8,7 +8,7 @@
 //	mage -l                                       # list all targets
 //
 // End users do NOT need mage or this repo: "mage install" (or a release binary) drops a
-// self-contained sandforge on PATH with all deploy assets embedded (see internal/assets).
+// self-contained sandforge on PATH with all deploy assets embedded (see assets.go, package sandforge).
 package main
 
 import (
