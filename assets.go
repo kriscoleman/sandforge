@@ -182,7 +182,10 @@ func extractTarGz(data []byte, dir string) error {
 				return err
 			}
 		default:
-			// Skip symlinks/devices/etc. — they should not be in a clean asset tree.
+			// Fail loud on anything that isn't a regular file or dir (symlink/device/etc.). The
+			// generated tarball only contains regular files, so an unsupported entry means a
+			// corrupt/tampered tarball — don't silently produce an incomplete asset tree.
+			return fmt.Errorf("unsupported entry %q (tar type %d) in asset tarball", hdr.Name, hdr.Typeflag)
 		}
 	}
 	return nil

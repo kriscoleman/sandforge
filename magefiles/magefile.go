@@ -113,7 +113,11 @@ func GenAssets() error {
 	if err := os.MkdirAll(filepath.Dir(assetsTar), 0o755); err != nil {
 		return err
 	}
-	out, err := os.Create(assetsTar)
+	// Write to a temp file and atomically rename on success, so a partial walk/read/write failure
+	// never leaves a truncated/corrupt tarball on disk (which would then be embedded or committed).
+	tmpTar := assetsTar + ".tmp"
+	defer os.Remove(tmpTar) // no-op once renamed away
+	out, err := os.Create(tmpTar)
 	if err != nil {
 		return err
 	}
@@ -158,6 +162,12 @@ func GenAssets() error {
 		return err
 	}
 	gz = nil
+	if err := out.Close(); err != nil { // flush to disk before the rename
+		return err
+	}
+	if err := os.Rename(tmpTar, assetsTar); err != nil {
+		return err
+	}
 	fmt.Printf("• genAssets: %d files -> %s\n", len(files), assetsTar)
 	return nil
 }
