@@ -324,8 +324,11 @@ func (a *App) Graduate(name, branch string, prdPath string, onlySCs, skipSCs []s
 func (a *App) assembleSquash(wd, name, branch, prdReport string) (string, error) {
 	// squash everything since the upstream merge-base into one commit
 	upBranch := a.upstreamDefaultBranch(wd)
-	base, _ := runGit(wd, "merge-base", "upstream/"+upBranch, "HEAD")
-	base = strings.TrimSpace(base)
+	baseOut, err := runGit(wd, "merge-base", "upstream/"+upBranch, "HEAD")
+	base := strings.TrimSpace(baseOut)
+	if err != nil || base == "" {
+		return "", fmt.Errorf("merge-base upstream/%s: %v\n%s", upBranch, err, baseOut)
+	}
 	if out, err := runGit(wd, "checkout", "-B", "sandforge-graduate", base); err != nil {
 		return "", fmt.Errorf("checkout graduate base: %w\n%s", err, out)
 	}
@@ -337,8 +340,12 @@ func (a *App) assembleSquash(wd, name, branch, prdReport string) (string, error)
 		// nothing to commit means branch == upstream; treat as no-op error
 		return "", fmt.Errorf("commit squash: %w\n%s", err, out)
 	}
-	sha, _ := runGit(wd, "rev-parse", "HEAD")
-	return strings.TrimSpace(sha), nil
+	shaOut, err := runGit(wd, "rev-parse", "HEAD")
+	sha := strings.TrimSpace(shaOut)
+	if err != nil || sha == "" {
+		return "", fmt.Errorf("resolve squash commit sha: %v\n%s", err, shaOut)
+	}
+	return sha, nil
 }
 
 func (a *App) prBody(name, branch, prdReport string) string {
