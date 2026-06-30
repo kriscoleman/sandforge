@@ -67,12 +67,7 @@ func Materialize(baseDir string) (string, error) {
 	}
 	// Guard (no silent failure): the load-bearing pieces must have survived. The nested-module
 	// backend and the CI workflow are exactly what naive go:embed dropped.
-	for _, must := range []string{
-		filepath.Join("deploy", "tasks-app", "backend", "main.go"),
-		filepath.Join("deploy", "tasks-app", ".github", "workflows", "ci.yml"),
-		filepath.Join("deploy", "control-plane", "control-plane.compose.yml"),
-		filepath.Join("docs", "prd.md"),
-	} {
+	for _, must := range loadBearingAssets {
 		if _, err := os.Stat(filepath.Join(tmp, must)); err != nil {
 			return "", fmt.Errorf("embedded tarball is incomplete (missing %s)", must)
 		}
@@ -101,14 +96,29 @@ func Materialize(baseDir string) (string, error) {
 	return dir, nil
 }
 
-// materializedComplete reports whether dir holds a fully-extracted asset tree: the sentinel plus a
-// load-bearing file (the nested-module backend, exactly what a broken extraction would lack).
+// loadBearingAssets are the files that MUST be present for a materialized tree to be usable. They
+// are the exact set verified on extraction; reusing a cache that lacks any of them would fail
+// downstream (e.g. a missing compose or PRD file), so completeness checks the whole set.
+var loadBearingAssets = []string{
+	filepath.Join("deploy", "tasks-app", "backend", "main.go"),
+	filepath.Join("deploy", "tasks-app", ".github", "workflows", "ci.yml"),
+	filepath.Join("deploy", "control-plane", "control-plane.compose.yml"),
+	filepath.Join("docs", "prd.md"),
+}
+
+// materializedComplete reports whether dir holds a fully-extracted asset tree: the sentinel plus
+// EVERY load-bearing file (not just one) — so a partially-deleted cache dir is treated as
+// incomplete and re-materialized, honoring Materialize's "a partial one is redone" contract.
 func materializedComplete(dir string) bool {
 	if _, err := os.Stat(filepath.Join(dir, ".materialized")); err != nil {
 		return false
 	}
-	_, err := os.Stat(filepath.Join(dir, "deploy", "tasks-app", "backend", "main.go"))
-	return err == nil
+	for _, must := range loadBearingAssets {
+		if _, err := os.Stat(filepath.Join(dir, must)); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // pruneTempAssets removes only orphaned temp extraction dirs left by a crashed/abandoned

@@ -585,5 +585,8 @@ func runGit(dir string, args ...string) (string, error) {
 		"GIT_COMMITTER_NAME=sandforge", "GIT_COMMITTER_EMAIL=agent@sandforge.local",
 	)
 	out, err := cmd.CombinedOutput()
-	return string(out), err
+	// Redact credentials from git's output before it can reach an error message or a log: git
+	// echoes the authed clone URL (http://user:token@…) on clone/push failures. redactCreds only
+	// rewrites "://user@" — never a SHA/ref/path — so it's safe for the callers that parse output.
+	return redactCreds(string(out)), err
 }
