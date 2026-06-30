@@ -470,8 +470,13 @@ func (a *App) openRealUpstreamPR(wd, upURL, base, head, title, body string) (*fo
 	if err := os.WriteFile(bodyFile, []byte(body), 0o644); err != nil {
 		return nil, err
 	}
-	out, err := compose.Run(os.Environ(), "gh", "pr", "create", "-R", slug,
+	// Run gh from the cloned repo dir — `gh pr create` expects a git context even with -R.
+	ghCmd := exec.Command("gh", "pr", "create", "-R", slug,
 		"--base", base, "--head", head, "--title", title, "--body-file", bodyFile)
+	ghCmd.Dir = wd
+	ghCmd.Env = os.Environ()
+	outB, err := ghCmd.CombinedOutput()
+	out := string(outB)
 	if err != nil {
 		return nil, fmt.Errorf("gh pr create: %w\n%s", err, out)
 	}
