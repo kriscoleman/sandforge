@@ -28,7 +28,10 @@ func NewClient(base, token string) *Client {
 func (c *Client) do(method, path string, body any) (*http.Response, error) {
 	var r io.Reader
 	if body != nil {
-		b, _ := json.Marshal(body)
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, fmt.Errorf("marshal request body: %w", err)
+		}
 		r = bytes.NewReader(b)
 	}
 	req, err := http.NewRequest(method, c.Base+path, r)
@@ -82,7 +85,9 @@ func (c *Client) CreateRepo(name, defaultBranch string, autoInit bool) (*Repo, e
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode == 201 {
 		var r Repo
-		json.Unmarshal(b, &r)
+		if err := json.Unmarshal(b, &r); err != nil {
+			return nil, fmt.Errorf("create repo %s: decode response: %w", name, err)
+		}
 		return &r, nil
 	}
 	if resp.StatusCode == 409 {
@@ -138,7 +143,9 @@ func (c *Client) GetRepo(owner, name string) (*Repo, error) {
 		return nil, fmt.Errorf("get repo: %d", resp.StatusCode)
 	}
 	var r Repo
-	json.NewDecoder(resp.Body).Decode(&r)
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return nil, fmt.Errorf("get repo %s/%s: decode response: %w", owner, name, err)
+	}
 	return &r, nil
 }
 
@@ -221,7 +228,9 @@ func (c *Client) CreatePR(owner, repo, head, base, title, body string) (*PullReq
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode == 201 {
 		var pr PullRequest
-		json.Unmarshal(b, &pr)
+		if err := json.Unmarshal(b, &pr); err != nil {
+			return nil, fmt.Errorf("create PR: decode response: %w", err)
+		}
 		return &pr, nil
 	}
 	return nil, fmt.Errorf("create PR: %d %s", resp.StatusCode, string(b))
